@@ -66,6 +66,13 @@ class RuleSetsPage extends StatelessWidget {
                   spacing: 12,
                   overflowSpacing: 8,
                   children: [
+                    OutlinedButton.icon(
+                      onPressed: controller.updatingRuleSets
+                          ? null
+                          : () => _confirmReset(context, controller),
+                      icon: const Icon(Icons.restore_rounded),
+                      label: const Text('恢复内置'),
+                    ),
                     FilledButton.icon(
                       onPressed: controller.updatingRuleSets
                           ? null
@@ -79,13 +86,6 @@ class RuleSetsPage extends StatelessWidget {
                       label: Text(
                         controller.updatingRuleSets ? '正在检查…' : '检查更新',
                       ),
-                    ),
-                    OutlinedButton.icon(
-                      onPressed: controller.updatingRuleSets
-                          ? null
-                          : () => _confirmReset(context, controller),
-                      icon: const Icon(Icons.restore_rounded),
-                      label: const Text('恢复内置'),
                     ),
                   ],
                 ),

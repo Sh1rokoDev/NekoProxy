@@ -57,7 +57,8 @@ void main() {
   testWidgets('标题栏切换扩展、覆盖和关闭，悬浮按钮应用所选模式', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    final controller = AppController()..storage = _MemoryStorage();
+    final storage = _MemoryStorage();
+    final controller = AppController()..storage = storage;
     addTearDown(controller.dispose);
     await tester.pumpWidget(
       MaterialApp(
@@ -105,8 +106,11 @@ void main() {
     expect(find.text('与生成的配置合并'), findsNothing);
     expect(find.byType(Switch), findsNothing);
     await tester.enterText(editor, '{"log":{"level":"info"}}');
+    expect(storage.writes, 0);
+    expect(controller.snapshot.advancedJson, isEmpty);
     await tester.tap(save);
     await tester.pump();
+    expect(storage.writes, 1);
     expect(controller.snapshot.advancedJson, {
       'log': {'level': 'info'},
     });
@@ -146,8 +150,11 @@ void main() {
     }
 
     await tester.enterText(editor, '{"outbounds":[]}');
+    expect(storage.writes, 1);
+    expect(controller.snapshot.useCustomConfig, isFalse);
     await tester.tap(save);
     await tester.pump();
+    expect(storage.writes, 2);
     expect(controller.snapshot.customConfig, '{"outbounds":[]}');
     expect(controller.snapshot.useCustomConfig, isTrue);
     expect(controller.snapshot.advancedJson, isEmpty);
@@ -220,6 +227,7 @@ void main() {
 
   testWidgets('覆写编辑器确认后载入完整配置，拒绝保存脱敏预览', (tester) async {
     final controller = _ConfigController();
+    final storage = controller.memoryStorage;
     addTearDown(controller.dispose);
     await tester.pumpWidget(
       MaterialApp(
@@ -247,9 +255,12 @@ void main() {
       tester.widget<TextField>(editor).controller?.text,
       controller.config.encoded,
     );
+    expect(storage.writes, 0);
+    expect(controller.snapshot.customConfig, prior);
     final save = find.text('保存并应用');
     await tester.tap(save);
     await tester.pumpAndSettle();
+    expect(storage.writes, 1);
     expect(controller.snapshot.customConfig, controller.config.encoded);
     ScaffoldMessenger.of(tester.element(editor))
       ..clearSnackBars()
@@ -338,11 +349,13 @@ const _secretValues = [
 
 class _ConfigController extends AppController {
   _ConfigController() {
-    storage = _MemoryStorage();
+    storage = memoryStorage;
     snapshot
       ..useCustomConfig = true
       ..customConfig = '{"outbounds":[]}';
   }
+
+  final memoryStorage = _MemoryStorage();
 
   late final config = CompiledConfig(
     json: _json,
@@ -397,9 +410,11 @@ class _MemoryStorage extends AppStorage {
   _MemoryStorage({this.fail = false}) : super(AppPaths.forDirectory('.'));
 
   final bool fail;
+  int writes = 0;
 
   @override
   Future<void> save(AppSnapshot snapshot) async {
     if (fail) throw StateError('保存失败');
+    writes++;
   }
 }

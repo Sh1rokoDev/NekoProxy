@@ -33,9 +33,9 @@ void main() {
       tester.getCenter(update).dy,
       closeTo(tester.getCenter(reset).dy, 0.01),
     );
-    expect(tester.getRect(update).right, lessThan(tester.getRect(reset).left));
+    expect(tester.getRect(reset).right, lessThan(tester.getRect(update).left));
     expect(
-      tester.getRect(reset).right,
+      tester.getRect(update).right,
       closeTo(tester.getRect(card).right, 0.01),
     );
 

@@ -38,11 +38,13 @@ CompiledConfig _compile(
   AppSnapshot snapshot,
   CompileTarget target, {
   bool testOnly = false,
+  List<String> systemDnsServers = const [],
 }) => ConfigCompiler.compile(
   snapshot,
   target: target,
   cachePath: 'cache.db',
   testOnly: testOnly,
+  systemDnsServers: systemDnsServers,
 );
 
 Subscription _proxyGroup() => Subscription(
@@ -258,6 +260,78 @@ AllowedIPs = 172.16.0.7/16
       expect(tun['address'], contains('fdfe:dcba:9876::1/126'));
       expect((compiled.json['dns'] as Map)['strategy'], 'ipv6_only');
     }
+  });
+
+  test('IPv6-only WireGuard uses a reachable DNS when DNS is omitted', () {
+    final snapshot = _snapshot(OutboundMode.wireGuard, '::/0');
+    final profile = snapshot.wireGuardProfiles.single;
+    snapshot.wireGuardProfiles = [
+      WireGuardProfile(
+        id: profile.id,
+        name: profile.name,
+        configuration: profile.configuration
+            .replaceFirst('10.10.0.2/24, ', '')
+            .replaceFirst(RegExp(r'^DNS = .*\n', multiLine: true), ''),
+      ),
+    ];
+    Map resolver(CompileTarget target, String tag, List<String> systemDns) {
+      final config = _compile(snapshot, target, systemDnsServers: systemDns);
+      return (config.json['dns']['servers'] as List).cast<Map>().singleWhere(
+        (server) => server['tag'] == tag,
+      );
+    }
+
+    for (final target in CompileTarget.values) {
+      final fallback = resolver(target, 'dns-direct-transport', ['192.0.2.53']);
+      expect(fallback['server'], DnsSettings.bootstrapServerIpv6);
+      expect(fallback['detour'], 'direct');
+      expect(
+        resolver(target, 'dns-direct-transport', ['2001:db8::53'])['server'],
+        '2001:db8::53',
+      );
+    }
+
+    snapshot
+      ..outboundMode = OutboundMode.wireGuardProxy
+      ..subscriptions.add(_proxyGroup());
+    expect(
+      resolver(CompileTarget.android, 'dns-upstream-bootstrap', [
+        '192.0.2.53',
+      ])['server'],
+      DnsSettings.bootstrapServerIpv6,
+    );
+  });
+
+  test('advanced DNS can detour through a WireGuard endpoint', () {
+    final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0');
+    final endpoints = _compile(
+      snapshot,
+      CompileTarget.windows,
+    ).json['endpoints'];
+    snapshot
+      ..outboundMode = OutboundMode.proxy
+      ..subscriptions.add(_proxyGroup())
+      ..advancedJson = {
+        'endpoints': endpoints,
+        'dns': {
+          'final': 'dns-direct',
+          'servers': [
+            {
+              'type': 'udp',
+              'tag': 'dns-direct',
+              'server': '10.10.0.53',
+              'detour': 'neko-wireguard',
+            },
+            {
+              'type': 'udp',
+              'tag': 'dns-upstream-bootstrap',
+              'server': '192.0.2.53',
+            },
+          ],
+        },
+      };
+    final compiled = _compile(snapshot, CompileTarget.windows);
+    expect(compiled.json['dns']['servers'].first['detour'], 'neko-wireguard');
   });
 
   test('Windows standalone forwards TUN packets after DNS hijacking', () {

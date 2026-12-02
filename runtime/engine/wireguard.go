@@ -181,15 +181,18 @@ func (r *wireGuardRoute) ListenPacket(ctx context.Context, dest M.Socksaddr) (ne
 type wireGuardDNSOptions struct {
 	option.DialerOptions
 	Servers []netip.Addr `json:"servers"`
-	Search  []string     `json:"search_domains,omitempty"`
+	// Android's VPN builder reads search_domains from the same config.
+	Search []string `json:"search_domains,omitempty"`
+}
+
+type wireGuardDNSUpstream struct {
+	udp *transport.UDPTransport
+	tcp *transport.TCPTransport
 }
 
 type wireGuardDNS struct {
 	dns.TransportAdapter
-	servers []netip.Addr
-	search  []string
-	udp     []*transport.UDPTransport
-	tcp     []*transport.TCPTransport
+	upstreams []wireGuardDNSUpstream
 }
 
 func newWireGuardDNS(ctx context.Context, logger log.ContextLogger, tag string, options wireGuardDNSOptions) (adapter.DNSTransport, error) {
@@ -200,41 +203,44 @@ func newWireGuardDNS(ctx context.Context, logger log.ContextLogger, tag string, 
 	if err != nil {
 		return nil, err
 	}
-	t := &wireGuardDNS{TransportAdapter: dns.NewTransportAdapter(wireGuardDNSType, tag, nil), servers: options.Servers, search: options.Search}
+	t := &wireGuardDNS{
+		TransportAdapter: dns.NewTransportAdapter(wireGuardDNSType, tag, nil),
+		upstreams:        make([]wireGuardDNSUpstream, 0, len(options.Servers)),
+	}
 	for _, server := range options.Servers {
 		address := M.SocksaddrFrom(server, 53)
-		t.udp = append(t.udp, transport.NewUDPRaw(logger, t.TransportAdapter, d, address))
-		t.tcp = append(t.tcp, transport.NewTCPRaw(t.TransportAdapter, d, address))
+		t.upstreams = append(t.upstreams, wireGuardDNSUpstream{
+			udp: transport.NewUDPRaw(logger, t.TransportAdapter, d, address),
+			tcp: transport.NewTCPRaw(t.TransportAdapter, d, address),
+		})
 	}
 	return t, nil
 }
 
-func (t *wireGuardDNS) ServerAddresses() []netip.Addr { return t.servers }
-func (t *wireGuardDNS) SearchDomains() []string       { return t.search }
 func (t *wireGuardDNS) Start(stage adapter.StartStage, scope *adapter.Scope) error {
-	for i, udp := range t.udp {
-		if err := udp.Start(stage, scope); err != nil {
+	for _, upstream := range t.upstreams {
+		if err := upstream.udp.Start(stage, scope); err != nil {
 			return err
 		}
-		if err := t.tcp[i].Start(stage, scope); err != nil {
+		if err := upstream.tcp.Start(stage, scope); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 func (t *wireGuardDNS) Reset() {
-	for i, udp := range t.udp {
-		udp.Reset()
-		t.tcp[i].Reset()
+	for _, upstream := range t.upstreams {
+		upstream.udp.Reset()
+		upstream.tcp.Reset()
 	}
 }
 func (t *wireGuardDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
 	var last error
-	for i, udp := range t.udp {
+	for _, upstream := range t.upstreams {
 		attempt, cancel := context.WithTimeout(ctx, 2*time.Second)
-		response, err := udp.Exchange(attempt, message)
+		response, err := upstream.udp.Exchange(attempt, message)
 		if err == nil && response.Truncated {
-			response, err = t.tcp[i].Exchange(attempt, message)
+			response, err = upstream.tcp.Exchange(attempt, message)
 		}
 		cancel()
 		if err == nil {

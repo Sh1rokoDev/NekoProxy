@@ -53,7 +53,7 @@ class AppController extends ChangeNotifier {
   SystemProxy? systemProxy;
 
   RuleSetStatus? ruleSetStatus;
-  bool updatingRuleSets = false;
+  bool get updatingRuleSets => _ruleSetOperation != null;
   String? ruleSetError;
 
   final ValueNotifier<int> liveTick = ValueNotifier<int>(0);
@@ -63,7 +63,7 @@ class AppController extends ChangeNotifier {
   AppSnapshot snapshot = AppSnapshot.empty();
   bool initialized = false;
   bool _busy = false;
-  bool get busy => _busy || _savingAdvancedConfig;
+  bool get busy => _busy || _applyingConfig;
   set busy(bool value) => _busy = value;
   bool running = false;
   bool _savingTakeover = false;
@@ -200,7 +200,7 @@ class AppController extends ChangeNotifier {
   bool _closing = false;
   Future<void>? _connecting;
   bool _changingWireGuard = false;
-  bool _savingAdvancedConfig = false;
+  bool get _applyingConfig => _configApply != null;
   Future<void>? _configApply;
   Future<void>? _ruleSetOperation;
   int _lastUpTotal = 0;
@@ -632,56 +632,40 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> updateRuleSets({bool automatic = false}) async {
-    if (_ruleSetUpdatesStopped || _savingAdvancedConfig || updatingRuleSets) {
-      return;
-    }
-    await _startRuleSetOperation(() async {
-      updatingRuleSets = true;
-      ruleSetError = null;
-      notifyListeners();
-      try {
-        final result = await ruleSets.update();
-        ruleSetStatus = result.status;
-        if (result.updated && (!automatic || running)) {
-          notice = running ? '规则集已更新，重新连接后生效。' : '规则集已更新，将在下次连接时生效。';
-        } else if (!automatic) {
-          notice = '规则集已是最新。';
-        }
-      } catch (e) {
-        ruleSetError = _friendlyError(e);
-      } finally {
-        updatingRuleSets = false;
-        if (!_ruleSetUpdatesStopped) notifyListeners();
+    if (updatingRuleSets) return;
+    await _runRuleSetOperation(() async {
+      final result = await ruleSets.update();
+      ruleSetStatus = result.status;
+      if (result.updated && (!automatic || running)) {
+        notice = running ? '规则集已更新，重新连接后生效。' : '规则集已更新，将在下次连接时生效。';
+      } else if (!automatic) {
+        notice = '规则集已是最新。';
       }
     });
   }
 
-  Future<void> resetBuiltInRuleSets() async {
-    if (_ruleSetUpdatesStopped || _savingAdvancedConfig) return;
-    await _startRuleSetOperation(() async {
-      updatingRuleSets = true;
-      ruleSetError = null;
-      notifyListeners();
-      try {
-        ruleSetStatus = await ruleSets.resetToBundled();
-        notice = running ? '已恢复内置规则，重新连接后生效。' : '已恢复内置规则。';
-      } catch (e) {
-        ruleSetError = _friendlyError(e);
-      } finally {
-        updatingRuleSets = false;
-        if (!_ruleSetUpdatesStopped) notifyListeners();
-      }
-    });
-  }
+  Future<void> resetBuiltInRuleSets() => _runRuleSetOperation(() async {
+    ruleSetStatus = await ruleSets.resetToBundled();
+    notice = running ? '已恢复内置规则，重新连接后生效。' : '已恢复内置规则。';
+  });
 
-  Future<void> _startRuleSetOperation(Future<void> Function() body) {
+  Future<void> _runRuleSetOperation(Future<void> Function() body) async {
+    if (_ruleSetUpdatesStopped || _applyingConfig) return;
     if (_ruleSetOperation case final operation?) return operation;
-    late final Future<void> operation;
-    operation = body().whenComplete(() {
-      if (identical(_ruleSetOperation, operation)) _ruleSetOperation = null;
+    final operation = Future<void>.microtask(() async {
+      try {
+        await body();
+      } catch (error) {
+        ruleSetError = _friendlyError(error);
+      } finally {
+        _ruleSetOperation = null;
+        if (!_ruleSetUpdatesStopped) notifyListeners();
+      }
     });
     _ruleSetOperation = operation;
-    return operation;
+    ruleSetError = null;
+    notifyListeners();
+    await operation;
   }
 
   Future<void> _waitForRuleSetOperation() async {
@@ -880,7 +864,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> connect() async {
-    if (!_rebuilding && !_savingAdvancedConfig) await _connect();
+    if (!_rebuilding && !_applyingConfig) await _connect();
   }
 
   Future<void> _connect() async {
@@ -1019,7 +1003,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> disconnect({bool silent = false}) async {
-    await _waitForAdvancedConfig();
+    await _waitForConfigApply();
     await _disconnect(silent: silent);
   }
 
@@ -1028,12 +1012,7 @@ class AppController extends ChangeNotifier {
     final wasRunning = running;
     busy = true;
     if (!silent) notifyListeners();
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    _uiTimer?.cancel();
-    _uiTimer = null;
-    _pollGeneration++;
-    _invalidateConnectionRefresh();
+    _stopPolling();
     _cancelNodeTests();
     _polling = false;
     _pollFailures = 0;
@@ -1137,7 +1116,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setSelectionMode(SelectionMode mode) async {
-    if (_changingWireGuard || _savingAdvancedConfig) return;
+    if (_changingWireGuard || _applyingConfig) return;
     if (outboundMode == OutboundMode.wireGuard && mode == SelectionMode.auto) {
       try {
         await _changeWireGuard((draft) {
@@ -1160,7 +1139,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> selectNode(String nodeId) async {
-    if (_changingWireGuard || _savingAdvancedConfig) return;
+    if (_changingWireGuard || _applyingConfig) return;
     final node = snapshot.nodeById(nodeId);
     if (node == null) return;
     if (outboundMode == OutboundMode.wireGuard) {
@@ -1399,9 +1378,9 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> updateDns(DnsSettings Function(DnsSettings) change) async {
-    if (_appearanceSave case final save?) await save.future;
     await _waitForRuleSetOperation();
-    _checkDnsApply();
+    if (_appearanceSave case final save?) await save.future;
+    _checkConfigApply();
     if (!dnsSettingsManaged) {
       throw const ConfigCompileException('当前模式由自定义配置或 WireGuard 管理 DNS');
     }
@@ -1409,7 +1388,7 @@ class AppController extends ChangeNotifier {
     final value = change(DnsSettings.fromJson(previous.toJson()));
     if (jsonEncode(value.toJson()) == jsonEncode(previous.toJson())) return;
     validateDnsEdit(value, previous);
-    await _runDnsApply(() async {
+    await _runConfigApply(() async {
       await _validateDnsPatterns(value);
       if (!running) {
         await _saveDnsSettings(value);
@@ -1422,13 +1401,13 @@ class AppController extends ChangeNotifier {
   Future<DnsProbeResult> testDns(String host) async {
     final domain = dnsDomain(host);
     await _waitForRuleSetOperation();
-    _checkDnsApply();
+    _checkConfigApply();
     if (!canTestDns) {
       throw const ConfigCompileException('请先连接当前配置或等待节点测速结束。');
     }
     if (running) return _probeDns(domain);
     late DnsProbeResult result;
-    await _runDnsApply(() async {
+    await _runConfigApply(() async {
       await _refreshSystemDns();
       final config = ConfigCompiler.compile(
         snapshot,
@@ -1452,7 +1431,7 @@ class AppController extends ChangeNotifier {
     return result;
   }
 
-  void _checkDnsApply() {
+  void _checkConfigApply() {
     if (_closing ||
         _disposed ||
         busy ||
@@ -1467,17 +1446,15 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _runDnsApply(Future<void> Function() apply) async {
-    _savingAdvancedConfig = true;
-    final task = Future<void>.sync(apply);
+  Future<void> _runConfigApply(Future<void> Function() apply) async {
+    final task = Future<void>.microtask(apply);
     _configApply = task;
     notifyListeners();
     try {
       await task;
     } finally {
       _configApply = null;
-      _savingAdvancedConfig = false;
-      if (!_disposed) notifyListeners();
+      if (!_closing && !_disposed) notifyListeners();
     }
   }
 
@@ -1659,7 +1636,7 @@ class AppController extends ChangeNotifier {
         return;
       }
       _systemDns = addresses;
-      await _runDnsApply(() async {
+      await _runConfigApply(() async {
         final candidate = await _compileDnsCandidate(settings.dnsOrDefault);
         if (candidate.encoded == original.encoded || _closing || _disposed) {
           return;
@@ -1713,17 +1690,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> saveAdvancedConfig(AdvancedConfigMode mode, String text) async {
     if (_appearanceSave case final save?) await save.future;
-    if (_closing ||
-        busy ||
-        _replacingSnapshot ||
-        _connecting != null ||
-        _rebuilding ||
-        _savingTakeover ||
-        _changingSplitMode ||
-        _changingWireGuard ||
-        updatingRuleSets) {
-      throw const ConfigCompileException('正在应用配置，请稍后重试。');
-    }
+    _checkConfigApply();
     Map<String, dynamic> json = const {};
     if (mode != AdvancedConfigMode.off) {
       if (mode == AdvancedConfigMode.override && text.trim().isEmpty) {
@@ -1756,21 +1723,16 @@ class AppController extends ChangeNotifier {
       ..advancedJson = useExtension ? json : const {}
       ..customConfig = useOverride ? text : snapshot.customConfig
       ..useCustomConfig = useOverride;
-    _savingAdvancedConfig = true;
-    final task = _applyAdvancedConfig(draft);
-    _configApply = task;
-    notifyListeners();
     try {
-      await task;
+      await _runConfigApply(() => _applyAdvancedConfig(draft));
     } finally {
-      _configApply = null;
-      _savingAdvancedConfig = false;
-      if (!_closing && !_disposed) {
-        notifyListeners();
-        if (running && !checkingExitInfo && exitInfo == null) {
-          unawaited(refreshExitInfo());
-          unawaited(_refreshConnectionLatency());
-        }
+      if (!_closing &&
+          !_disposed &&
+          running &&
+          !checkingExitInfo &&
+          exitInfo == null) {
+        unawaited(refreshExitInfo());
+        unawaited(_refreshConnectionLatency());
       }
     }
   }
@@ -2607,7 +2569,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> updateSubscription(String id, {bool silent = false}) async {
-    if (_disposed || _closing || _replacingSnapshot || _savingAdvancedConfig) {
+    if (_disposed || _closing || _replacingSnapshot || _applyingConfig) {
       return;
     }
     final sourceSnapshot = snapshot;
@@ -2626,7 +2588,7 @@ class AppController extends ChangeNotifier {
       if (_disposed ||
           _closing ||
           _replacingSnapshot ||
-          _savingAdvancedConfig ||
+          _applyingConfig ||
           !identical(snapshot, sourceSnapshot) ||
           !identical(_subscriptionUpdates[id], request)) {
         return null;
@@ -3043,7 +3005,7 @@ class AppController extends ChangeNotifier {
     final save = Completer<void>();
     _appearanceSave = save;
     try {
-      if (_configApply != null) await _waitForAdvancedConfig();
+      if (_configApply != null) await _waitForConfigApply();
       if (_changingWireGuard || _replacingSnapshot || _closing || _disposed) {
         throw StateError('暂时无法保存主题设置');
       }
@@ -3076,7 +3038,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _saveSnapshot(AppSnapshot source) async {
     // Capture committed values even when a separate draft is being written.
-    if (_configApply != null) await _waitForAdvancedConfig();
+    if (_configApply != null) await _waitForConfigApply();
     if (_appearanceSave case final save?) await save.future;
     await storage.save(source);
   }
@@ -3094,13 +3056,10 @@ class AppController extends ChangeNotifier {
     _subscriptionTimer?.cancel();
     _cancelSubscriptionRequests();
     _stopRuleSetUpdates();
-    _pollTimer?.cancel();
-    _uiTimer?.cancel();
-    _pollGeneration++;
-    _invalidateConnectionRefresh();
+    _stopPolling();
     _cancelNodeTests();
     await _connecting;
-    await _waitForAdvancedConfig();
+    await _waitForConfigApply();
     if (_appearanceSave case final save?) await save.future;
     if (!initialized) return;
     await _restoreSystemProxy();
@@ -3108,12 +3067,12 @@ class AppController extends ChangeNotifier {
     await runtime.shutdown();
   }
 
-  Future<void> _waitForAdvancedConfig() async {
+  Future<void> _waitForConfigApply() async {
     try {
       await _configApply;
     } catch (cause) {
       // The caller that applied the config reports the failure.
-      debugPrint('Advanced config application ended: ${cause.runtimeType}');
+      debugPrint('Config application ended: ${cause.runtimeType}');
     }
   }
 
@@ -3123,10 +3082,7 @@ class AppController extends ChangeNotifier {
     _subscriptionStartupTimer?.cancel();
     _subscriptionTimer?.cancel();
     _cancelSubscriptionRequests();
-    _pollTimer?.cancel();
-    _uiTimer?.cancel();
-    _pollGeneration++;
-    _invalidateConnectionRefresh();
+    _stopPolling();
     for (final client in _serviceAddressClients) {
       client.close(force: true);
     }
@@ -3161,6 +3117,15 @@ class AppController extends ChangeNotifier {
     _pollTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       unawaited(_poll(generation));
     });
+  }
+
+  void _stopPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _uiTimer?.cancel();
+    _uiTimer = null;
+    _pollGeneration++;
+    _invalidateConnectionRefresh();
   }
 
   Future<void> _poll(int generation) async {
@@ -3250,12 +3215,7 @@ class AppController extends ChangeNotifier {
     _cancelExitInfo();
     _recordHomeActivity('代理意外停止', failed: true);
     running = false;
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    _uiTimer?.cancel();
-    _uiTimer = null;
-    _pollGeneration++;
-    _invalidateConnectionRefresh();
+    _stopPolling();
     _cancelNodeTests();
     _polling = false;
     connectedAt = null;

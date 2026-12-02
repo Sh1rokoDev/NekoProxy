@@ -20,7 +20,7 @@ class DnsEndpoint {
   bool get needsResolution =>
       !isLocal && InternetAddress.tryParse(host) == null;
 
-  factory DnsEndpoint.parse(String input) {
+  factory DnsEndpoint.parse(String input, {bool upgradeSavedHttp = false}) {
     final value = input.trim();
     if (value.toLowerCase() == 'local') {
       return const DnsEndpoint('local', '', null, null);
@@ -36,14 +36,11 @@ class DnsEndpoint {
     if (uri == null || !uri.hasAuthority || uri.host.isEmpty) {
       throw const FormatException('DNS 地址须包含有效主机名或 IP');
     }
-    if (!const {
-      'udp',
-      'tcp',
-      'tls',
-      'https',
-      'quic',
-      'h3',
-    }.contains(uri.scheme)) {
+    // Older versions accepted http:// for DoH and opened a TLS connection.
+    final type = upgradeSavedHttp && uri.scheme == 'http'
+        ? 'https'
+        : uri.scheme;
+    if (!const {'udp', 'tcp', 'tls', 'https', 'quic', 'h3'}.contains(type)) {
       throw const FormatException('不支持该 DNS 协议');
     }
     if (uri.userInfo.isNotEmpty || uri.authority.contains('@')) {
@@ -57,7 +54,7 @@ class DnsEndpoint {
         uri.authority.endsWith(':')) {
       throw const FormatException('DNS 端口须在 1 到 65535 之间');
     }
-    final hasPath = uri.scheme == 'https' || uri.scheme == 'h3';
+    final hasPath = type == 'https' || type == 'h3';
     if (!hasPath && uri.path.isNotEmpty) {
       throw const FormatException('该 DNS 协议不支持 URL 路径');
     }
@@ -69,7 +66,7 @@ class DnsEndpoint {
       throw const FormatException('DNS 地址包含无效的 IPv4 地址');
     }
     return DnsEndpoint(
-      uri.scheme,
+      type,
       host,
       port,
       hasPath ? (uri.path.isEmpty ? '/dns-query' : uri.path) : null,
@@ -128,27 +125,28 @@ String dnsPinnedAddress(String value) {
   };
 }
 
-/// Finds the first enabled rule that would match [host] under rule mode.
-///
-/// The runtime omits DNS rules outside rule mode, so the page needs this local
-/// prediction to explain that a saved rule is currently inactive.
-int? dnsRuleIndexForHost(List<DnsRule> rules, String host) {
+/// Whether a query result should mention that configured DNS rules are off.
+bool shouldWarnAboutInactiveDnsRules(List<DnsRule> rules, String host) {
   final domain = dnsDomain(host);
-  for (final (index, rule) in rules.indexed) {
-    if (!rule.enabled || !_dnsRuleMatches(rule, domain)) continue;
-    return index + 1;
+  for (final rule in rules) {
+    if (!rule.enabled) continue;
+    try {
+      final condition = dnsRuleCondition(rule);
+      final value = condition.value;
+      final matches = switch (rule.match) {
+        DnsMatch.domain => domain == value,
+        DnsMatch.domainSuffix => domain == value || domain.endsWith('.$value'),
+        DnsMatch.domainKeyword => domain.contains(value),
+        // Report the general warning without evaluating a Go pattern in Dart.
+        DnsMatch.domainRegex => true,
+      };
+      if (matches) return true;
+    } on FormatException {
+      // Skip malformed conditions from older settings.
+      continue;
+    }
   }
-  return null;
-}
-
-bool _dnsRuleMatches(DnsRule rule, String host) {
-  final value = rule.value.trim().toLowerCase();
-  return switch (rule.match) {
-    DnsMatch.domain => host == value,
-    DnsMatch.domainSuffix => host == value || host.endsWith('.$value'),
-    DnsMatch.domainKeyword => host.contains(value),
-    DnsMatch.domainRegex => RegExp(rule.value).hasMatch(host),
-  };
+  return false;
 }
 
 void validateDnsEdit(DnsSettings settings, DnsSettings previous) {

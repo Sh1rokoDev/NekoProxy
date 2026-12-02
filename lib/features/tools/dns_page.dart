@@ -658,9 +658,6 @@ class _DnsPageState extends State<DnsPage> {
       final rule = result.rule;
       final error = result.error;
       final ruleMode = controller.settings.splitMode == SplitMode.rule;
-      final inactiveRule = rule == null && !ruleMode && settings.dnsRouting
-          ? dnsRuleIndexForHost(applied, host)
-          : null;
       setState(
         () => _testResult = (
           fields: [
@@ -675,7 +672,8 @@ class _DnsPageState extends State<DnsPage> {
           warning:
               !ruleMode &&
                   settings.dnsRouting &&
-                  (rule != null || inactiveRule != null)
+                  (rule != null ||
+                      shouldWarnAboutInactiveDnsRules(applied, host))
               ? '未启用规则模式，DNS分流规则不生效'
               : null,
           error: error == null ? null : _probeMessage(result.stage, error),

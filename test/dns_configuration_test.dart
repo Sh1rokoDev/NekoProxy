@@ -158,6 +158,64 @@ void main() {
     expect(encoded.containsKey('previousDns'), isFalse);
   });
 
+  test('已保存的旧 HTTP DNS 地址仍通过 TLS 连接', () {
+    const address = 'http://legacy.example:8443/custom';
+    final value = snapshot()
+      ..settings.dns = DnsSettings.fromJson({'directServer': address});
+    expect(() => DnsEndpoint.parse(address), throwsFormatException);
+    final servers = (compile(value).json['dns'] as Map)['servers'] as List;
+    final transport = servers.cast<Map>().singleWhere(
+      (server) => server['tag'] == 'dns-direct-transport',
+    );
+    expect(transport, containsPair('type', 'https'));
+    expect(transport, containsPair('server_port', 8443));
+    expect(transport, containsPair('path', '/custom'));
+    expect(transport['tls'], {
+      'enabled': true,
+      'server_name': 'legacy.example',
+    });
+  });
+
+  test('高级路由的 DNS 防递归保护不会修改原始规则', () {
+    const route = {
+      'rules': [
+        {
+          'inbound': ['tun-in'],
+          'action': 'sniff',
+        },
+      ],
+    };
+    final value = snapshot()..advancedJson = const {'route': route};
+    value.settings.dnsOrDefault.upstreamRouting =
+        DnsUpstreamRouting.followRules;
+    final first = compile(value);
+    expect(
+      first.json['route']['rules'].single,
+      containsPair('type', 'logical'),
+    );
+    expect(value.advancedJson['route'], route);
+    expect(compile(value).encoded, first.encoded);
+  });
+
+  test('非规则模式复用规范化域名，正则仅显示通用停用提示', () {
+    const suffix = DnsRule(
+      match: DnsMatch.domainSuffix,
+      value: ' EXAMPLE.COM. ',
+      target: DnsTarget.direct,
+    );
+    const regex = DnsRule(
+      match: DnsMatch.domainRegex,
+      value: r'(?P<first>other)\.example$',
+      target: DnsTarget.direct,
+    );
+    expect(
+      shouldWarnAboutInactiveDnsRules([suffix], 'WWW.EXAMPLE.COM.'),
+      isTrue,
+    );
+    expect(shouldWarnAboutInactiveDnsRules([suffix], 'other.test'), isFalse);
+    expect(shouldWarnAboutInactiveDnsRules([regex], 'other.test'), isTrue);
+  });
+
   test('拒绝无法传递的端点字段及需递归解析的引导地址', () {
     for (final value in [
       'https://host.example/dns-query?token=x',

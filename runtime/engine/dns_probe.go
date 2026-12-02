@@ -55,7 +55,7 @@ func (*observedDNS) Start(adapter.StartStage, *adapter.Scope) error { return nil
 func (*observedDNS) Close() error                                   { return nil }
 func (*observedDNS) Reset()                                         {}
 
-func (d *observedDNS) delegate(ctx context.Context) (context.Context, adapter.DNSTransport, error) {
+func (d *observedDNS) primary(ctx context.Context) (adapter.DNSTransport, error) {
 	if trace := probeTraceFrom(ctx); trace != nil {
 		trace.mu.Lock()
 		if d.rule > 0 {
@@ -67,13 +67,13 @@ func (d *observedDNS) delegate(ctx context.Context) (context.Context, adapter.DN
 	}
 	transport, found := service.FromContext[adapter.DNSTransportManager](d.ctx).Transport(d.server)
 	if !found {
-		return ctx, nil, errors.New("DNS transport is unavailable")
+		return nil, errors.New("DNS transport is unavailable")
 	}
-	return ctx, transport, nil
+	return transport, nil
 }
 
 func (d *observedDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
-	ctx, transport, err := d.delegate(ctx)
+	transport, err := d.primary(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func (d *observedDNS) ExchangeAsync(ctx context.Context, message *mdns.Msg, call
 		}()
 		return
 	}
-	ctx, transport, err := d.delegate(ctx)
+	transport, err := d.primary(ctx)
 	if err != nil {
 		callback(nil, err)
 		return
@@ -291,13 +291,13 @@ func (e *Engine) ProbeDNS(ctx context.Context, host, probeURL string) DNSProbeRe
 	}
 	manager := service.FromContext[adapter.DNSTransportManager](engineCtx)
 	defaultServer := manager.Default()
-	if defaultServer != nil && result.Server != "" && result.Server != defaultServer.Tag() {
+	if defaultServer != nil && result.Server != defaultServer.Tag() {
 		// The user's test hostname may be private or assigned to a split rule.
 		// Use a public name for the separate default-path check.
-		_, err = router.Lookup(ctx, "example.com", adapter.DNSQueryOptions{
+		defaultAddresses, defaultErr := router.Lookup(ctx, "example.com", adapter.DNSQueryOptions{
 			Transport: defaultServer, DisableCache: true, DisableOptimisticCache: true, Timeout: 4 * time.Second,
 		})
-		if err != nil {
+		if defaultErr != nil || len(defaultAddresses) == 0 {
 			result.Stage = "default"
 			result.Error = "默认 DNS 路径查询失败"
 			return result

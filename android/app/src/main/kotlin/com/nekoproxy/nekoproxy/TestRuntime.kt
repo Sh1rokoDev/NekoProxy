@@ -20,7 +20,7 @@ object TestRuntime {
     private var engine: Engine? = null
     private var networkMonitor: AndroidNetworkMonitor? = null
 
-    fun start(context: Context, config: String): Map<String, Any?> {
+    fun start(context: Context, config: String) {
         synchronized(lock) {
             stopLocked()
             val core = Mobile.newEngine(null, NoopOwnerFinder)
@@ -35,7 +35,6 @@ object TestRuntime {
             }
             networkMonitor = monitor
             engine = core
-            return mapOf("running" to true)
         }
     }
 

@@ -40,6 +40,32 @@ class RuntimeStatus {
   final int uptimeMs;
   final Map<String, RuntimeGroup> groups;
   final int inboundPort;
+
+  factory RuntimeStatus.fromJson(Map<Object?, Object?> data) {
+    final groups = <String, RuntimeGroup>{};
+    final rawGroups = data['groups'];
+    if (rawGroups is Map) {
+      for (final entry in rawGroups.entries) {
+        final group = entry.value;
+        if (group is! Map) continue;
+        groups[entry.key.toString()] = RuntimeGroup(
+          kind: group['kind'] as String? ?? '',
+          selected: group['selected'] as String? ?? '',
+          all: (group['all'] as List? ?? const [])
+              .map((tag) => tag.toString())
+              .toList(),
+        );
+      }
+    }
+    return RuntimeStatus(
+      running: data['running'] == true,
+      error: data['error'] as String?,
+      startedAt: (data['startedAt'] as num?)?.toInt(),
+      uptimeMs: (data['uptimeMs'] as num?)?.toInt() ?? 0,
+      groups: groups,
+      inboundPort: (data['inboundPort'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 class RuntimeTraffic {
@@ -576,32 +602,7 @@ $routes | Sort-Object {
       );
     }
     final response = await _request('status', const {});
-    final data = Map<String, dynamic>.from(
-      response['data'] as Map? ?? const {},
-    );
-    final groups = <String, RuntimeGroup>{};
-    final rawGroups = data['groups'];
-    if (rawGroups is Map) {
-      for (final entry in rawGroups.entries) {
-        final value = entry.value;
-        if (value is! Map) continue;
-        groups[entry.key.toString()] = RuntimeGroup(
-          kind: value['kind'] as String? ?? '',
-          selected: value['selected'] as String? ?? '',
-          all: (value['all'] as List? ?? const [])
-              .map((e) => e.toString())
-              .toList(),
-        );
-      }
-    }
-    return RuntimeStatus(
-      running: data['running'] == true,
-      error: data['error'] as String?,
-      startedAt: (data['startedAt'] as num?)?.toInt(),
-      uptimeMs: (data['uptimeMs'] as num?)?.toInt() ?? 0,
-      groups: groups,
-      inboundPort: (data['inboundPort'] as num?)?.toInt() ?? 0,
-    );
+    return RuntimeStatus.fromJson(response['data'] as Map? ?? const {});
   }
 
   @override

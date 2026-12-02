@@ -145,6 +145,37 @@ func TestDNSUpstreamUsesRouter(t *testing.T) {
 	}
 }
 
+func TestDNSProbeVerifiesDefaultWhenRuleUsesNativeTransport(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	const host = "split.fixture"
+	target := "http://" + net.JoinHostPort(host, strconv.Itoa(server.Listener.Addr().(*net.TCPAddr).Port))
+	config := []byte(`{
+	  "dns": {
+	    "servers": [
+	      {"type":"hosts","tag":"default","predefined":{}},
+	      {"type":"hosts","tag":"split","predefined":{"split.fixture":["127.0.0.1"]}}
+	    ],
+	    "rules":[{"domain":["split.fixture"],"action":"route","server":"split"}],
+	    "final":"default","strategy":"ipv4_only"
+	  },
+	  "outbounds":[{"type":"direct","tag":"direct"}],"route":{"final":"direct"}
+	}`)
+	engine := New()
+	if err := engine.Start(config); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = engine.Close() })
+	result := engine.ProbeDNS(context.Background(), host, target)
+	if result.Stage != "default" || result.Error == "" || len(result.IPs) != 1 || requests.Load() != 0 {
+		t.Fatalf("did not verify the default DNS path before probing connectivity: %+v", result)
+	}
+}
+
 func TestDNSRegexPreflightUsesGoSyntax(t *testing.T) {
 	config := []byte(`{"dns":{"rules":[{"domain_regex":["(?=x)"],"server":"dns"}]}}`)
 	if err := ValidateConfig(config); err == nil {

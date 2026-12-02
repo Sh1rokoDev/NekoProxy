@@ -103,13 +103,17 @@ void main() {
 class _RuleSetActionsController extends AppController {
   final update = Completer<void>();
   int resets = 0;
+  bool _updating = false;
+
+  @override
+  bool get updatingRuleSets => _updating;
 
   @override
   Future<void> updateRuleSets({bool automatic = false}) async {
-    updatingRuleSets = true;
+    _updating = true;
     notifyListeners();
     await update.future;
-    updatingRuleSets = false;
+    _updating = false;
     notifyListeners();
   }
 

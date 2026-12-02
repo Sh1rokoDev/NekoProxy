@@ -570,6 +570,7 @@ class DnsSettings {
 
   /// Fallback bootstrap when the active network provides no usable resolver.
   static const bootstrapServer = '223.5.5.5';
+  static const bootstrapServerIpv6 = '2400:3200::1';
 
   String directServer;
   String proxyServer;
@@ -1156,9 +1157,6 @@ class AppSnapshot {
           if (condition.kind == RuleKind.ruleSet)
             ...splitRuleSetTags(condition.value).where(isAvailable),
   };
-
-  Set<String> get activeBuiltInRuleSets =>
-      activeRuleSetTags(builtInRuleSetTags.contains);
 
   Map<String, dynamic> toJson() => {
     'version': formatVersion,

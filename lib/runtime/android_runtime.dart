@@ -55,7 +55,7 @@ class AndroidRuntimeClient implements RuntimeConfigValidator, RuntimeDnsProbe {
           'perAppPackages': perAppPackages,
         })
         .timeout(const Duration(seconds: 65));
-    return _statusFrom(result);
+    return RuntimeStatus.fromJson(result ?? const {});
   }
 
   Future<void> setCpuWakeLockEnabled(bool enabled) =>
@@ -99,7 +99,7 @@ class AndroidRuntimeClient implements RuntimeConfigValidator, RuntimeDnsProbe {
   @override
   Future<RuntimeStatus> fetchStatus() async {
     final result = await _invoke<Map<Object?, Object?>>('status');
-    return _statusFrom(result);
+    return RuntimeStatus.fromJson(result ?? const {});
   }
 
   @override
@@ -204,32 +204,5 @@ class AndroidRuntimeClient implements RuntimeConfigValidator, RuntimeDnsProbe {
     } on MissingPluginException {
       // No host available.
     }
-  }
-
-  RuntimeStatus _statusFrom(Map<Object?, Object?>? raw) {
-    final data = Map<String, dynamic>.from(raw ?? const {});
-    final groups = <String, RuntimeGroup>{};
-    final rawGroups = data['groups'];
-    if (rawGroups is Map) {
-      for (final entry in rawGroups.entries) {
-        final value = entry.value;
-        if (value is! Map) continue;
-        groups[entry.key.toString()] = RuntimeGroup(
-          kind: value['kind'] as String? ?? '',
-          selected: value['selected'] as String? ?? '',
-          all: (value['all'] as List? ?? const [])
-              .map((e) => e.toString())
-              .toList(),
-        );
-      }
-    }
-    return RuntimeStatus(
-      running: data['running'] == true,
-      error: data['error'] as String?,
-      startedAt: (data['startedAt'] as num?)?.toInt(),
-      uptimeMs: (data['uptimeMs'] as num?)?.toInt() ?? 0,
-      groups: groups,
-      inboundPort: (data['inboundPort'] as num?)?.toInt() ?? 0,
-    );
   }
 }

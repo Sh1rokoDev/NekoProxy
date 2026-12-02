@@ -758,7 +758,10 @@ void main() {
 
       snapshot.rules.firstWhere((rule) => rule.value == 'geosite-cn').enabled =
           true;
-      expect(snapshot.activeBuiltInRuleSets, contains('geosite-cn'));
+      expect(
+        snapshot.activeRuleSetTags(builtInRuleSetTags.contains),
+        contains('geosite-cn'),
+      );
       expect(snapshot.settings.dnsOrDefault.dnsRouting, isTrue);
       expect(snapshot.settings.splitMode, SplitMode.rule);
       compiled = ConfigCompiler.compile(

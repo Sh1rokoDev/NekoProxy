@@ -159,6 +159,7 @@ class MainActivity : FlutterActivity() {
                         throw IllegalStateException("请先断开当前连接")
                     }
                     TestRuntime.start(applicationContext, call.argument<String>("config") ?: "")
+                    null
                 }
                 "stopTest" -> runAsync(result) {
                     TestRuntime.stop()

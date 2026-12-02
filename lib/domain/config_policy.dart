@@ -17,7 +17,7 @@ class ConfigPolicy {
     final violations = <PolicyViolation>[];
     _walk(config, '', violations);
     _validateDns(config, violations);
-    _validateExperimental(config, violations);
+    _validateServices(config, violations);
     return violations;
   }
 
@@ -73,7 +73,7 @@ class ConfigPolicy {
     }
   }
 
-  static void _validateExperimental(
+  static void _validateServices(
     Map<String, dynamic> config,
     List<PolicyViolation> violations,
   ) {

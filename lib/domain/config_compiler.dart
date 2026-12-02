@@ -342,6 +342,7 @@ class ConfigCompiler {
     final warnings = <String>[];
     final settings = snapshot.settings;
     final useTun =
+        !testOnly &&
         !dnsProbeOnly &&
         (target == CompileTarget.android
             ? settings.vpnEnabled
@@ -458,7 +459,7 @@ class ConfigCompiler {
           );
     final inbounds = <Map<String, dynamic>>[
       if (!testOnly && !dnsProbeOnly) _buildMixedInbound(snapshot, target),
-      if (!testOnly && useTun) _buildTunInbound(snapshot, target, warnings),
+      if (useTun) _buildTunInbound(snapshot, target, warnings),
     ];
     final effectiveInbounds =
         !testOnly &&
@@ -554,9 +555,13 @@ class ConfigCompiler {
         violations: violations,
       );
     }
+    final effectiveRoute = config['route'];
+    // A DNS routing guard can rewrite conditions while retaining rule indices.
+    final hasGeneratedRouteRules =
+        effectiveRoute is Map &&
+        identical(generatedRules, effectiveRoute['rules']);
     _protectDnsDialers(config, outbounds, dns);
 
-    final effectiveRoute = config['route'];
     return CompiledConfig(
       json: config,
       encoded: const JsonEncoder.withIndent('  ').convert(config),
@@ -568,9 +573,7 @@ class ConfigCompiler {
           !wireGuardOnly && identical(config['outbounds'], outbounds),
       hasAutoCandidates: autoNodes.isNotEmpty,
       // Advanced JSON can replace the entire rule list, invalidating its indices.
-      routeRuleNames:
-          effectiveRoute is Map &&
-              identical(generatedRules, effectiveRoute['rules'])
+      routeRuleNames: hasGeneratedRouteRules
           ? Map.unmodifiable({
               for (final entry in editableRules.entries)
                 entry.key: entry.value.name,
@@ -721,7 +724,8 @@ class ConfigCompiler {
     for (final outbound in outbounds.skip(2)) {
       if (!nodeTags.containsValue(outbound['tag'])) continue;
       outbound['detour'] = directTag;
-      if (outbound['server'] case final String host when _isDomain(host)) {
+      if (outbound['server'] case final String host
+          when host.isNotEmpty && InternetAddress.tryParse(host) == null) {
         outbound['domain_resolver'] = {'server': 'dns-direct'};
       }
     }
@@ -768,20 +772,32 @@ class ConfigCompiler {
       });
     }
     if (profile.dns.isNotEmpty || only) {
+      // With bypass disabled, even the DNS server itself must be reachable
+      // through the tunnel. The physical resolver may use another family.
+      var defaultDns = systemDns;
+      if (profile.dns.isEmpty && (fullTunnel || restrictUncovered)) {
+        defaultDns = _wireGuardBootstrapFallback(
+          profile,
+          allowIpv6: useIpv6ForDns,
+          systemDns: systemDns,
+        );
+        if (defaultDns == null) {
+          throw const ConfigCompileException('WireGuard 配置缺少隧道内可用的 DNS 地址');
+        }
+      }
       servers.removeWhere((server) => server['tag'] == 'dns-direct');
       servers.add(
         profile.dns.isEmpty
             ? {
                 'tag': 'dns-direct',
-                if (systemDns == null && !fullTunnel) ...{
+                if (defaultDns == null) ...{
                   'type': 'local',
                   'prefer_go': true,
-                  'detour': directTag,
                 } else ...{
                   'type': 'udp',
-                  'server': systemDns ?? DnsSettings.bootstrapServer,
-                  'detour': directTag,
+                  'server': defaultDns,
                 },
+                'detour': directTag,
               }
             : {
                 'type': 'neko-wireguard-dns',
@@ -885,6 +901,29 @@ class ConfigCompiler {
     ];
     return families.isNotEmpty &&
         subtractRoutePrefixes(families, profile.allowedIps).isEmpty;
+  }
+
+  static String? _wireGuardBootstrapFallback(
+    WireGuardConfig profile, {
+    required bool allowIpv6,
+    String? systemDns,
+  }) {
+    final addresses = profile.options['address'] as List<String>;
+    for (final dns in [
+      ?systemDns,
+      DnsSettings.bootstrapServer,
+      DnsSettings.bootstrapServerIpv6,
+    ]) {
+      final ipv6 = dns.contains(':');
+      if (ipv6 && !allowIpv6) continue;
+      if (addresses.any((address) => address.contains(':') == ipv6) &&
+          subtractRoutePrefixes([
+            '$dns/${ipv6 ? 128 : 32}',
+          ], profile.allowedIps).isEmpty) {
+        return dns;
+      }
+    }
+    return null;
   }
 
   static void _applyDnsSettings(
@@ -1011,11 +1050,12 @@ class ConfigCompiler {
         systemDns ?? DnsSettings.bootstrapServer,
         '',
       );
-    } else if (wireGuard != null &&
-        subtractRoutePrefixes([
-          '${DnsSettings.bootstrapServer}/32',
-        ], wireGuard.allowedIps).isEmpty) {
-      addBootstrap(dnsUpstreamBootstrap, DnsSettings.bootstrapServer, '');
+    } else if (wireGuard != null) {
+      final fallback = _wireGuardBootstrapFallback(
+        wireGuard,
+        allowIpv6: bootstrapStrategy != 'ipv4_only',
+      );
+      if (fallback != null) addBootstrap(dnsUpstreamBootstrap, fallback, '');
     }
     if (settings.nodeBootstrapServer.isNotEmpty) {
       addBootstrap(
@@ -1058,8 +1098,16 @@ class ConfigCompiler {
     if (testOnly) return;
     final rules = (dns['rules'] as List).cast<Map<String, dynamic>>();
 
-    Map<String, dynamic> server(String tag, String value, String address) {
-      var endpoint = DnsEndpoint.parse(value);
+    Map<String, dynamic> server(
+      String tag,
+      String value,
+      String address, {
+      bool upgradeSavedHttp = false,
+    }) {
+      var endpoint = DnsEndpoint.parse(
+        value,
+        upgradeSavedHttp: upgradeSavedHttp,
+      );
       final pin = dnsPinnedAddress(address);
       final follow = settings.upstreamRouting == DnsUpstreamRouting.followRules;
       if (endpoint.isLocal) {
@@ -1117,7 +1165,7 @@ class ConfigCompiler {
         backups[tag] = server('$tag-fallback', backup, '');
       }
       servers.removeWhere((entry) => entry['tag'] == tag);
-      servers.add(server(tag, value, pin));
+      servers.add(server(tag, value, pin, upgradeSavedHttp: true));
     }
     final customTags = <(String, String, String), String>{};
     final compiledRules = <Map<String, dynamic>>[];
@@ -1195,10 +1243,12 @@ class ConfigCompiler {
         (dns['rules'] != null && dns['rules'] is! List)) {
       throw const ConfigCompileException('高级 JSON 中的 DNS 服务器和规则须使用数组');
     }
-    final outboundTags = outbounds
-        .whereType<Map>()
-        .map((entry) => entry['tag'])
-        .toSet();
+    final endpoints = config['endpoints'];
+    final outboundTags = {
+      for (final entry in outbounds.whereType<Map>()) entry['tag'],
+      if (endpoints is List)
+        for (final entry in endpoints.whereType<Map>()) entry['tag'],
+    };
     final servers = (dns['servers'] as List?)?.whereType<Map>().toList() ?? [];
     if (!identical(outbounds, generated)) {
       // An advanced outbound list can replace proxy groups while retaining DNS.
@@ -1223,6 +1273,7 @@ class ConfigCompiler {
         servers.any(
           (entry) =>
               entry['detour'] != null &&
+              entry['detour'] != '' &&
               !outboundTags.contains(entry['detour']),
         ) ||
         servers.any(
@@ -1249,6 +1300,7 @@ class ConfigCompiler {
         )) {
       return;
     }
+    final protectedRules = List<Object?>.of(rules);
     for (var index = 0; index < rules.length; index++) {
       final rule = rules[index];
       if (rule is! Map ||
@@ -1260,7 +1312,7 @@ class ConfigCompiler {
         for (final entry in rule.entries)
           if (!actionKeys.contains(entry.key)) entry.key as String: entry.value,
       };
-      rules[index] = <String, dynamic>{
+      protectedRules[index] = <String, dynamic>{
         if (condition.isEmpty) ...{
           'inbound': [dnsInternalInbound],
           'invert': true,
@@ -1279,6 +1331,7 @@ class ConfigCompiler {
           if (actionKeys.contains(entry.key)) entry.key as String: entry.value,
       };
     }
+    route['rules'] = protectedRules;
   }
 
   static CompiledConfig _compileCustom(
@@ -1357,34 +1410,38 @@ class ConfigCompiler {
     List<String> warnings,
     String? systemDns,
   ) {
-    final dns = snapshot.settings.dnsOrDefault;
+    final value = snapshot.settings.dnsOrDefault.directServer;
+    Map<String, dynamic> direct;
+    try {
+      final endpoint = DnsEndpoint.parse(value, upgradeSavedHttp: true);
+      direct = endpoint.config('dns-direct', directTag);
+      if (endpoint.needsResolution) {
+        direct['domain_resolver'] = {'server': bootstrapTag};
+      }
+    } on FormatException {
+      warnings.add('DNS 地址无效，已使用本地 DNS');
+      direct = {'type': 'local', 'tag': 'dns-direct'};
+    }
     return {
       'servers': [
-        _bootstrapServer(),
-        if (systemDns != null) _systemServer(systemDns),
-        _dnsServer(
-          tag: 'dns-direct',
-          value: dns.directServer,
-          detour: directTag,
-          resolver: bootstrapTag,
-          warnings: warnings,
-        ),
+        const DnsEndpoint(
+          'udp',
+          DnsSettings.bootstrapServer,
+          null,
+          null,
+        ).config(bootstrapTag, directTag),
+        if (systemDns != null)
+          DnsEndpoint(
+            'udp',
+            systemDns,
+            null,
+            null,
+          ).config(systemTag, directTag),
+        direct,
       ],
       'final': 'dns-direct',
       'strategy': 'prefer_ipv4',
       'independent_cache': true,
-    };
-  }
-
-  /// Plain UDP resolver using the device's own network DNS. This is what the
-  /// platform (and other proxy clients) use for proxy server addresses; it is
-  /// reachable before any DoH connection exists and bypasses the proxy itself.
-  static Map<String, dynamic> _systemServer(String address) {
-    return {
-      'type': 'udp',
-      'tag': systemTag,
-      'server': address,
-      'detour': directTag,
     };
   }
 
@@ -1404,18 +1461,6 @@ class ConfigCompiler {
       }
     }
     return null;
-  }
-
-  /// Plain UDP resolver at a fixed address. The configured DoH servers are
-  /// addressed by hostname, and Android exposes no resolv.conf, so something
-  /// has to answer before any DoH connection can be opened.
-  static Map<String, dynamic> _bootstrapServer() {
-    return {
-      'type': 'udp',
-      'tag': bootstrapTag,
-      'server': DnsSettings.bootstrapServer,
-      'detour': directTag,
-    };
   }
 
   static Map<String, dynamic> _buildDns(
@@ -1456,82 +1501,6 @@ class ConfigCompiler {
       'independent_cache': true,
       'cache_capacity': 4096,
     };
-  }
-
-  static Map<String, dynamic> _dnsServer({
-    required String tag,
-    required String value,
-    required String detour,
-    required String resolver,
-    required List<String> warnings,
-  }) {
-    final parsed = _parseDnsEndpoint(value);
-    if (parsed == null) {
-      warnings.add('DNS 地址无效，已使用本地 DNS：$value');
-      return {'type': 'local', 'tag': tag};
-    }
-    final result = <String, dynamic>{
-      'tag': tag,
-      'type': parsed.$1,
-      if (parsed.$2.isNotEmpty) 'server': parsed.$2,
-      if (parsed.$3 != null) 'server_port': parsed.$3,
-      if (parsed.$4 != null) 'path': parsed.$4,
-      'detour': detour,
-    };
-    if (_isDomain(parsed.$2) && parsed.$1 != 'local') {
-      result['domain_resolver'] = {'server': resolver};
-    }
-    if (parsed.$1 == 'tls' ||
-        parsed.$1 == 'https' ||
-        parsed.$1 == 'quic' ||
-        parsed.$1 == 'h3') {
-      result['tls'] = {
-        'enabled': true,
-        if (_isDomain(parsed.$2)) 'server_name': parsed.$2,
-      };
-    }
-    return result;
-  }
-
-  /// Returns (type, host, port, path).
-  static (String, String, int?, String?)? _parseDnsEndpoint(String value) {
-    final trimmed = value.trim();
-    if (trimmed.isEmpty) return null;
-    final lower = trimmed.toLowerCase();
-    if (lower == 'local') return ('local', '', null, null);
-    if (!lower.contains('://')) {
-      final ip = trimmed;
-      if (!_looksLikeHost(ip)) return null;
-      return ('udp', ip, null, null);
-    }
-    final uri = Uri.tryParse(trimmed);
-    if (uri == null || uri.host.isEmpty) return null;
-    switch (uri.scheme.toLowerCase()) {
-      case 'udp':
-      case 'tcp':
-      case 'tls':
-      case 'https':
-      case 'quic':
-      case 'h3':
-        return (
-          uri.scheme.toLowerCase(),
-          uri.host,
-          uri.hasPort ? uri.port : null,
-          uri.scheme.toLowerCase() == 'https' ||
-                  uri.scheme.toLowerCase() == 'h3'
-              ? (uri.path.isEmpty ? '/dns-query' : uri.path)
-              : null,
-        );
-      case 'http':
-        return (
-          'https',
-          uri.host,
-          uri.hasPort ? uri.port : 443,
-          uri.path.isEmpty ? '/dns-query' : uri.path,
-        );
-      default:
-        return null;
-    }
   }
 
   static Map<String, dynamic> _buildRoute(
@@ -1791,18 +1760,6 @@ class ConfigCompiler {
           'fe80::/10',
         ],
     };
-  }
-
-  static bool _isDomain(String host) {
-    if (host.isEmpty) return false;
-    return !RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(host) &&
-        !host.contains(':');
-  }
-
-  static bool _looksLikeHost(String value) {
-    if (value.isEmpty || value.contains(' ')) return false;
-    return _isDomain(value) ||
-        RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(value);
   }
 
   static void _deepMerge(

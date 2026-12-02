@@ -106,15 +106,12 @@ class ReleaseRemote:
                 tag,
                 "--verify-tag",
                 "--draft",
-                "--target",
-                commit,
                 "--title",
                 title,
                 "--notes-file",
                 _,
                 *assets,
             ):
-                assert commit == COMMIT
                 assert title == f"NekoProxy {tag}"
                 assert f"refs/tags/{tag}" in self.tags
                 assert not any(

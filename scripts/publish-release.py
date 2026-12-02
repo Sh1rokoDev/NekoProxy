@@ -167,6 +167,8 @@ def publish(repository, tag, event_sha, notes, asset_paths):
         delete_release(endpoint, release)
 
     require_current_ref(ref, pushed_sha, remote_tags(ref))
+    # Use the verified tag without a target commitish, which can require extra
+    # permissions when workflow files changed after the tagged commit.
     run(
         "gh",
         "release",
@@ -174,8 +176,6 @@ def publish(repository, tag, event_sha, notes, asset_paths):
         tag,
         "--verify-tag",
         "--draft",
-        "--target",
-        commit,
         "--title",
         f"NekoProxy {tag}",
         "--notes-file",

@@ -10,6 +10,7 @@ import 'package:http/io_client.dart';
 
 import '../data/app_storage.dart';
 import '../domain/config_compiler.dart';
+import '../domain/dns_configuration.dart';
 import '../domain/config_policy.dart';
 import '../domain/models.dart';
 import '../domain/profile_parser.dart';
@@ -701,6 +702,7 @@ class AppController extends ChangeNotifier {
       cachePath: '${paths.runtime.path}${Platform.pathSeparator}cache.db',
       logPath: paths.logFile.path,
       systemDnsServers: _systemDns,
+      legacyUsesSystemDns: isAndroid,
       ruleSetPaths: ruleSets.pathsByTag,
     );
   }
@@ -892,6 +894,12 @@ class AppController extends ChangeNotifier {
     try {
       await _refreshSystemDns();
       ruleSets.pinActiveSnapshotForCore();
+      final pending = settings.pendingDns;
+      if (pending != null && dnsSettingsManaged) {
+        final pendingError = await _tryPendingDns(pending);
+        if (running) return;
+        if (pendingError != null) notice = pendingError;
+      }
       final compiled = compile();
       await ruleSets.prepareLocalFiles(compiled.localRuleSetPaths);
       final status = await _startConfiguredCore(compiled, settings);
@@ -1349,13 +1357,321 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  bool get dnsSettingsManaged =>
+      !snapshot.useCustomConfig &&
+      snapshot.outboundMode != OutboundMode.wireGuard;
+
   Future<void> updateDns(DnsSettings Function(DnsSettings) change) async {
-    final value = settings.dnsOrDefault;
-    change(value);
-    settings.dns = value;
-    await _saveSnapshot(snapshot);
+    if (_appearanceSave case final save?) await save.future;
+    _checkDnsApply();
+    if (!dnsSettingsManaged) {
+      throw const ConfigCompileException('当前模式由自定义配置或 WireGuard 管理 DNS');
+    }
+    final previous = settings.dnsOrDefault;
+    final value = change(DnsSettings.fromJson(previous.toJson()));
+    if (value.directServer != previous.directServer) {
+      value.useConfiguredDirect = true;
+    }
+    validateDnsEdit(value, previous);
+    await _runDnsApply(() async {
+      await _validateDnsPatterns(value);
+      if (!running) {
+        await _saveDnsState(pending: value);
+        return;
+      }
+      await _applyDnsOnline(value);
+    });
+  }
+
+  Future<void> restoreDns() async {
+    if (_appearanceSave case final save?) await save.future;
+    _checkDnsApply();
+    final previous = settings.previousDns;
+    if (previous == null && settings.pendingDns == null) return;
+    final reconnect = running && previous != null && dnsSettingsManaged;
+    await _runDnsApply(() async {
+      await _saveDnsState(next: previous);
+      if (reconnect) {
+        try {
+          await _disconnect(silent: true, strict: true);
+        } catch (_) {
+          await _clearDnsCandidate();
+          rethrow;
+        }
+      }
+    });
+    if (reconnect && !_closing) await connect();
+  }
+
+  Future<void> discardPendingDns() async {
+    if (_appearanceSave case final save?) await save.future;
+    _checkDnsApply();
+    if (settings.pendingDns == null) return;
+    await _runDnsApply(_saveDnsState);
+  }
+
+  Future<DnsProbeResult> testDns(String host) => _probeDns(dnsDomain(host));
+
+  void _checkDnsApply() {
+    if (_closing ||
+        busy ||
+        _replacingSnapshot ||
+        _connecting != null ||
+        _rebuilding ||
+        _savingTakeover ||
+        _changingSplitMode ||
+        _changingWireGuard ||
+        updatingRuleSets) {
+      throw const ConfigCompileException('正在应用配置，请稍后重试。');
+    }
+  }
+
+  Future<void> _runDnsApply(Future<void> Function() apply) async {
+    _savingAdvancedConfig = true;
+    final task = Future<void>.sync(apply);
+    _configApply = task;
     notifyListeners();
-    if (running) await restartCore();
+    try {
+      await task;
+    } finally {
+      _configApply = null;
+      _savingAdvancedConfig = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> _validateDnsPatterns(DnsSettings value) async {
+    final validator = runtime;
+    if (validator is! RuntimeConfigValidator) return;
+    for (final (index, rule) in value.rules.indexed) {
+      if (rule.match != DnsMatch.domainRegex) continue;
+      try {
+        await validator.validateConfig(
+          jsonEncode({
+            'dns': {
+              'servers': [
+                {'tag': 'fixture', 'type': 'udp', 'server': '127.0.0.1'},
+              ],
+              'rules': [
+                {
+                  'domain_regex': [rule.value],
+                  'action': 'route',
+                  'server': 'fixture',
+                },
+              ],
+            },
+          }),
+        );
+      } on Exception {
+        throw FormatException('第 ${index + 1} 条 DNS 规则的 Go 正则无法通过核心校验');
+      }
+    }
+  }
+
+  Future<void> _saveDnsState({DnsSettings? next, DnsSettings? pending}) async {
+    final draft = AppSnapshot.fromJson(snapshot.toJson());
+    if (next != null) {
+      draft.settings
+        ..previousDns = settings.dnsOrDefault
+        ..dns = next;
+    }
+    draft.settings.pendingDns = pending;
+    await storage.save(draft);
+    settings
+      ..previousDns = draft.settings.previousDns
+      ..dns = draft.settings.dns
+      ..pendingDns = pending;
+  }
+
+  Future<CompiledConfig> _compileDnsCandidate(DnsSettings value) async {
+    final draft = AppSnapshot.fromJson(snapshot.toJson())..settings.dns = value;
+    final candidate = compile(draft);
+    final validator = runtime;
+    if (validator is RuntimeConfigValidator) {
+      await validator.validateConfig(candidate.encoded);
+    }
+    await ruleSets.prepareLocalFiles(candidate.localRuleSetPaths);
+    return candidate;
+  }
+
+  Future<DnsProbeResult> _probeDns(String host, {String url = ''}) {
+    final client = runtime;
+    if (client case final RuntimeDnsProbe probe) {
+      return probe.probeDns(host, url: url);
+    }
+    throw const ConfigCompileException('当前运行时无法验证 DNS，请重新安装配套核心');
+  }
+
+  Future<RuntimeStatus> _startDnsCandidate(CompiledConfig candidate) async {
+    if (_closing || _disposed) {
+      throw const ConfigCompileException('已取消应用 DNS 设置');
+    }
+    final status = await _startConfiguredCore(
+      candidate,
+      settings,
+      strict: true,
+    );
+    final url = settings.advancedOrDefault.urlTestUrl;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        uri.host.isEmpty ||
+        InternetAddress.tryParse(uri.host) != null) {
+      throw const ConfigCompileException('请在高级设置填写带域名的连通性测试地址');
+    }
+    final result = await _probeDns(uri.host, url: url);
+    if (result.error case final error?) throw ConfigCompileException(error);
+    if (result.addresses.isEmpty) {
+      throw const ConfigCompileException('DNS 测试未返回地址');
+    }
+    if (_closing || _disposed) {
+      throw const ConfigCompileException('已取消应用 DNS 设置');
+    }
+    return status;
+  }
+
+  Future<void> _applyDnsOnline(DnsSettings next) async {
+    await _refreshSystemDns();
+    final candidate = await _compileDnsCandidate(next);
+    if (_closing || _disposed) return;
+    try {
+      await _disconnect(silent: true, strict: true);
+      final status = await _startDnsCandidate(candidate);
+      await _saveDnsState(next: next);
+      _publishRunningCore(candidate, status);
+    } catch (cause) {
+      Object? rollbackError;
+      try {
+        await _clearDnsCandidate();
+        if (_closing || _disposed) rethrow;
+        await _refreshSystemDns();
+        final previous = await _compileDnsCandidate(settings.dnsOrDefault);
+        final restored = await _startConfiguredCore(
+          previous,
+          settings,
+          strict: true,
+        );
+        _publishRunningCore(previous, restored);
+      } catch (rollback) {
+        rollbackError = rollback;
+        try {
+          await _clearDnsCandidate();
+        } catch (cleanup) {
+          rollbackError = ConfigCompileException(
+            '${_friendlyError(rollback)}；清理接管失败：${_friendlyError(cleanup)}',
+          );
+        }
+      }
+      final details = _friendlyError(cause);
+      if (rollbackError != null) {
+        throw ConfigCompileException(
+          'DNS 应用失败：$details。原连接恢复失败：${_friendlyError(rollbackError)}',
+        );
+      }
+      throw ConfigCompileException('DNS 应用失败，已恢复原连接：$details');
+    }
+  }
+
+  Future<String?> _tryPendingDns(DnsSettings next) async {
+    // Consume before starting the candidate so a crash cannot retry it at boot.
+    try {
+      await _saveDnsState();
+    } catch (cause) {
+      return '无法记录 DNS 试用状态，已继续使用原设置：${_friendlyError(cause)}';
+    }
+    var started = false;
+    try {
+      final candidate = await _compileDnsCandidate(next);
+      started = true;
+      final status = await _startDnsCandidate(candidate);
+      await _saveDnsState(next: next);
+      _publishRunningCore(candidate, status);
+      return null;
+    } catch (cause) {
+      if (started) await _clearDnsCandidate();
+      await _refreshSystemDns();
+      return '待验证 DNS 未生效，已继续使用原设置：${_friendlyError(cause)}';
+    }
+  }
+
+  Future<void> _clearDnsCandidate() async {
+    try {
+      await _restoreSystemProxy(strict: true);
+    } finally {
+      await runtime.shutdown();
+    }
+  }
+
+  Future<void> _refreshLiveDns(int generation) async {
+    final original = _compiled;
+    final dns = original?.json['dns'];
+    if (original == null ||
+        original.custom ||
+        dns is! Map ||
+        dns['servers'] is! List) {
+      return;
+    }
+    final dynamicServers = (dns['servers'] as List).whereType<Map>().any((
+      server,
+    ) {
+      final tag = server['tag'];
+      return tag == ConfigCompiler.wireGuardBootstrapTag ||
+          (settings.dnsOrDefault.bootstrapServerOverride.isEmpty &&
+              (tag == dnsUpstreamBootstrap ||
+                  tag == '$dnsUpstreamBootstrap-transport') &&
+              server['type'] == 'udp');
+    });
+    if (!dynamicServers) return;
+    try {
+      final addresses = await runtime.systemDnsServers();
+      if (addresses.isEmpty ||
+          listEquals(addresses, _systemDns) ||
+          !running ||
+          generation != _pollGeneration ||
+          _closing ||
+          _disposed ||
+          busy ||
+          _rebuilding ||
+          _connecting != null ||
+          _changingWireGuard ||
+          _changingSplitMode ||
+          _savingTakeover ||
+          _replacingSnapshot ||
+          updatingRuleSets) {
+        return;
+      }
+      _systemDns = addresses;
+      await _runDnsApply(() async {
+        final candidate = await _compileDnsCandidate(settings.dnsOrDefault);
+        if (candidate.encoded == original.encoded || _closing || _disposed) {
+          return;
+        }
+        try {
+          await _disconnect(silent: true, strict: true);
+          final status = await _startDnsCandidate(candidate);
+          _publishRunningCore(candidate, status);
+        } catch (cause) {
+          await _clearDnsCandidate();
+          if (_closing || _disposed) return;
+          try {
+            final status = await _startConfiguredCore(
+              original,
+              settings,
+              strict: true,
+            );
+            _publishRunningCore(original, status);
+          } catch (_) {
+            await _clearDnsCandidate();
+            rethrow;
+          }
+          throw ConfigCompileException(
+            '切换网络后的 DNS 验证失败：${_friendlyError(cause)}',
+          );
+        }
+      });
+    } catch (cause) {
+      if (!_disposed && !_closing) _setError(_friendlyError(cause));
+    }
   }
 
   Future<void> updateAdvanced(
@@ -1668,6 +1984,7 @@ class AppController extends ChangeNotifier {
           cachePath: '${paths.runtime.path}${Platform.pathSeparator}cache.db',
           testOnly: true,
           systemDnsServers: _systemDns,
+          legacyUsesSystemDns: isAndroid,
         );
       } catch (e) {
         _setError(_friendlyError(e));
@@ -1799,6 +2116,7 @@ class AppController extends ChangeNotifier {
               cachePath: paths.runtime.path,
               testOnly: true,
               systemDnsServers: _systemDns,
+              legacyUsesSystemDns: isAndroid,
             );
             final started = Completer<void>();
             _temporaryWireGuardStart = started.future;
@@ -2843,6 +3161,7 @@ class AppController extends ChangeNotifier {
         if (!running || generation != _pollGeneration) return;
       }
       _pollTicks++;
+      if (_pollTicks % 20 == 0) await _refreshLiveDns(generation);
     } catch (e) {
       if (!running || generation != _pollGeneration) return;
       _pollFailures++;

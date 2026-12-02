@@ -249,6 +249,96 @@ void main() {
     expect(controller.running, isFalse);
     expect(proxy.port, isNull);
   });
+
+  test('DNS 验证和写盘失败均恢复旧连接，离线草稿只试用一次', () async {
+    final storage = _MemoryStorage();
+    final core = _FakeCore();
+    final controller = _ConfigApplyController()
+      ..paths = storage.paths
+      ..storage = storage
+      ..runtime = core
+      ..ruleSets = RuleSetManager(
+        paths: storage.paths,
+        clientFactory: HttpClient.new,
+      );
+    addTearDown(controller.dispose);
+    controller.snapshot
+      ..rules.clear()
+      ..subscriptions.add(
+        Subscription(
+          id: 'fixture',
+          name: 'Fixture',
+          nodes: [
+            ProxyNode(
+              id: 'a',
+              name: 'A',
+              tag: 'a',
+              outbound: {
+                'type': 'socks',
+                'server': '192.0.2.8',
+                'server_port': 1080,
+              },
+            ),
+          ],
+        ),
+      );
+    controller.settings
+      ..tunEnabled = false
+      ..vpnEnabled = false
+      ..dns = DnsSettings(
+        directServer: '192.0.2.53',
+        proxyServer: '192.0.2.54',
+      );
+    await controller.connect();
+    expect(controller.running, isTrue);
+
+    Future<void> edit() =>
+        controller.updateDns((dns) => dns..proxyServer = '192.0.2.55');
+    core.dnsProbeError = 'DNS 超时';
+    await expectLater(
+      edit(),
+      throwsA(
+        isA<ConfigCompileException>().having(
+          (error) => error.message,
+          '恢复结果',
+          contains('已恢复原连接'),
+        ),
+      ),
+    );
+    expect(controller.running, isTrue);
+    expect(controller.settings.dnsOrDefault.proxyServer, '192.0.2.54');
+    expect(storage.savedDns?.proxyServer, '192.0.2.54');
+
+    core.dnsProbeError = null;
+    storage.rejectedDns = '192.0.2.55';
+    await expectLater(edit(), throwsA(isA<ConfigCompileException>()));
+    expect(controller.running, isTrue);
+    expect(controller.settings.dnsOrDefault.proxyServer, '192.0.2.54');
+
+    storage.rejectedDns = null;
+    await controller.disconnect();
+    await edit();
+    expect(storage.savedDns?.proxyServer, '192.0.2.54');
+    expect(storage.pendingDns?.proxyServer, '192.0.2.55');
+    core.dnsProbeError = 'DNS 超时';
+    final probeCount = core.dnsProbes;
+    await controller.connect();
+    expect(controller.running, isTrue);
+    expect(storage.pendingDns, isNull);
+    expect(core.dnsProbes, probeCount + 1);
+    await controller.disconnect();
+    await controller.connect();
+    expect(core.dnsProbes, probeCount + 1);
+
+    core.dnsProbeError = null;
+    await edit();
+    expect(storage.savedDns?.proxyServer, '192.0.2.55');
+    expect(controller.settings.previousDns?.proxyServer, '192.0.2.54');
+    await controller.disconnect();
+    await controller.restoreDns();
+    expect(storage.savedDns?.proxyServer, '192.0.2.54');
+    expect(controller.running, isFalse);
+  });
 }
 
 String _mixedConfig(int port, {String? username}) => jsonEncode({
@@ -274,11 +364,23 @@ class _ConfigApplyController extends AppController {
   Future<void> refreshExitInfo() async {}
 }
 
-class _FakeCore extends Fake implements RuntimeConfigValidator {
+class _FakeCore extends Fake
+    implements RuntimeConfigValidator, RuntimeDnsProbe {
   int? port;
   int? invalidPort;
   final conflictPorts = <int>{};
   final starts = <int>[];
+  String? dnsProbeError;
+  int dnsProbes = 0;
+
+  @override
+  Future<DnsProbeResult> probeDns(String host, {String url = ''}) async {
+    dnsProbes++;
+    return DnsProbeResult.fromJson({
+      'error': ?dnsProbeError,
+      'ips': ['192.0.2.8'],
+    });
+  }
 
   int _portOf(String config) =>
       (jsonDecode(config) as Map)['inbounds'][0]['listen_port'] as int;
@@ -368,6 +470,9 @@ class _MemoryStorage extends AppStorage {
   ThemePreference? savedTheme;
   int? savedUiScalePercent;
   bool? savedAutoConnect;
+  DnsSettings? savedDns;
+  DnsSettings? pendingDns;
+  String? rejectedDns;
   final writeStarted = Completer<void>();
   Future<void>? holdWrites;
 
@@ -379,12 +484,18 @@ class _MemoryStorage extends AppStorage {
     final autoConnect = snapshot.settings.autoConnect;
     if (!writeStarted.isCompleted) writeStarted.complete();
     await holdWrites;
-    if (fail || config == rejectedConfig || scale == rejectedUiScalePercent) {
+    if (fail ||
+        config == rejectedConfig ||
+        scale == rejectedUiScalePercent ||
+        (rejectedDns != null &&
+            snapshot.settings.dnsOrDefault.proxyServer == rejectedDns)) {
       throw StateError('模拟保存失败');
     }
     savedConfig = config;
     savedTheme = theme;
     savedUiScalePercent = scale;
     savedAutoConnect = autoConnect;
+    savedDns = DnsSettings.fromJson(snapshot.settings.dnsOrDefault.toJson());
+    pendingDns = snapshot.settings.pendingDns;
   }
 }

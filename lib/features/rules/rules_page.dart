@@ -39,6 +39,10 @@ class _RulesPageState extends State<RulesPage> {
     } on ConfigCompileException {
       preview = null;
     }
+    final ruleNodes = {
+      for (final node in ConfigCompiler.ruleTargetNodes(controller.snapshot))
+        node.id: node,
+    };
     return PageFrame(
       title: '规则',
       actions: SplitModeSwitch(controller: controller),
@@ -115,6 +119,7 @@ class _RulesPageState extends State<RulesPage> {
                             compact: compact,
                             showDivider: index < _rules.length - 1,
                             rule: rule,
+                            nodeName: ruleNodes[rule.nodeId]?.name,
                             showActionColors: showActionColors,
                             rulesActive:
                                 preview?.activeRuleIds.contains(rule.id) ??
@@ -159,6 +164,7 @@ class _RulesPageState extends State<RulesPage> {
     var logic = rule?.logic ?? RuleLogic.single;
     var kind = rule?.kind ?? RuleKind.domainSuffix;
     var target = rule?.target ?? RuleTarget.proxy;
+    var nodeId = rule?.nodeId;
     final drafts = <_ConditionDraft>[
       if (rule != null && rule.conditions.isNotEmpty)
         for (final condition in rule.conditions)
@@ -324,25 +330,16 @@ class _RulesPageState extends State<RulesPage> {
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: DropdownButtonFormField<RuleTarget>(
-                          borderRadius: appMenuRadius,
-                          dropdownColor: Theme.of(context).popupMenuTheme.color,
-                          initialValue: target,
-                          isExpanded: true,
-                          decoration: const InputDecoration(labelText: '动作'),
-                          items: RuleTarget.values
-                              .map(
-                                (value) => DropdownMenuItem(
-                                  value: value,
-                                  child: Text(
-                                    _ruleTargetLongLabel(value),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                          onChanged: (value) =>
-                              setDialogState(() => target = value ?? target),
+                        child: _RuleActionField(
+                          controller: controller,
+                          target: target,
+                          nodeId: nodeId,
+                          onChanged: (value, selectedNodeId) {
+                            setDialogState(() {
+                              target = value;
+                              nodeId = selectedNodeId;
+                            });
+                          },
                         ),
                       ),
                     ],
@@ -570,6 +567,7 @@ class _RulesPageState extends State<RulesPage> {
             ? (kind.takesValue ? singleValue.text.trim() : '')
             : conditions.first.value,
         target: target,
+        nodeId: nodeId,
         enabled: editing ? rule.enabled : true,
         logic: logic,
         conditions: conditions,
@@ -606,6 +604,180 @@ class _RulesPageState extends State<RulesPage> {
       disposeAll();
     }
   }
+}
+
+class _RuleActionField extends StatelessWidget {
+  const _RuleActionField({
+    required this.controller,
+    required this.target,
+    required this.nodeId,
+    required this.onChanged,
+  });
+
+  final AppController controller;
+  final RuleTarget target;
+  final String? nodeId;
+  final void Function(RuleTarget, String?) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final nodes = ConfigCompiler.ruleTargetNodes(controller.snapshot);
+        final nodeName = target == RuleTarget.node
+            ? nodes.where((node) => node.id == nodeId).firstOrNull?.name
+            : null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InputDecorator(
+              decoration: const InputDecoration(labelText: '动作'),
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<RuleTarget>(
+                  value: target,
+                  isExpanded: true,
+                  isDense: true,
+                  borderRadius: appMenuRadius,
+                  dropdownColor: Theme.of(context).popupMenuTheme.color,
+                  items: [
+                    for (final option in RuleTarget.values)
+                      DropdownMenuItem(
+                        value: option,
+                        enabled: option != RuleTarget.node || nodes.isNotEmpty,
+                        child: Text(_ruleActionLabel(option)),
+                      ),
+                  ],
+                  selectedItemBuilder: (context) => [
+                    for (final option in RuleTarget.values)
+                      Text(
+                        _ruleActionLabel(
+                          option,
+                          nodeName: nodeName,
+                          selected: true,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                  onChanged: (value) async {
+                    if (value == null) return;
+                    if (value != RuleTarget.node) {
+                      onChanged(value, null);
+                      return;
+                    }
+                    final selectedId = await _pickRuleNode(
+                      context,
+                      controller,
+                      nodeId,
+                    );
+                    if (context.mounted && selectedId != null) {
+                      onChanged(value, selectedId);
+                    }
+                  },
+                ),
+              ),
+            ),
+            if (target == RuleTarget.node && nodeName == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(
+                  '命中此规则时将阻断，请重新选择节点或动作',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+Future<String?> _pickRuleNode(
+  BuildContext context,
+  AppController controller,
+  String? selectedId,
+) {
+  var query = '';
+  return showAppDialog<String>(
+    context: context,
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) => ListenableBuilder(
+        listenable: controller,
+        builder: (context, _) {
+          final snapshot = controller.snapshot;
+          final available = ConfigCompiler.ruleTargetNodes(snapshot).toSet();
+          final entries = <({String group, ProxyNode? node})>[];
+          for (final group in snapshot.subscriptions) {
+            final matchGroup = group.name.toLowerCase().contains(query);
+            final matches = group.nodes.where(
+              (node) =>
+                  available.contains(node) &&
+                  (matchGroup ||
+                      '${node.name} ${node.server} ${node.protocol}'
+                          .toLowerCase()
+                          .contains(query)),
+            );
+            if (matches.isEmpty) continue;
+            entries.add((group: group.name, node: null));
+            entries.addAll(
+              matches.map((node) => (group: group.name, node: node)),
+            );
+          }
+          return AppDialog(
+            size: AppDialogSize.standard,
+            scrollContent: false,
+            title: const Text('选择节点'),
+            content: SizedBox(
+              height: 360,
+              child: Column(
+                children: [
+                  TextField(
+                    decoration: const InputDecoration(labelText: '搜索节点'),
+                    onChanged: (value) =>
+                        setState(() => query = value.trim().toLowerCase()),
+                  ),
+                  Expanded(
+                    child: entries.isEmpty
+                        ? Center(
+                            child: Text(
+                              available.isEmpty ? '暂无可用节点' : '没有匹配的节点',
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: entries.length,
+                            itemBuilder: (context, index) {
+                              final entry = entries[index];
+                              final node = entry.node;
+                              if (node == null) {
+                                return ListTile(
+                                  dense: true,
+                                  title: Text(entry.group),
+                                );
+                              }
+                              return ListTile(
+                                title: Text(node.name),
+                                selected: node.id == selectedId,
+                                onTap: () => Navigator.pop(context, node.id),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('取消'),
+              ),
+            ],
+          );
+        },
+      ),
+    ),
+  );
 }
 
 Future<String?> _pickRuleSet(BuildContext context, List<String> tags) {
@@ -893,6 +1065,7 @@ class _EditableRuleRow extends StatelessWidget {
   const _EditableRuleRow({
     super.key,
     required this.rule,
+    required this.nodeName,
     required this.rulesActive,
     required this.showActionColors,
     required this.compact,
@@ -903,6 +1076,7 @@ class _EditableRuleRow extends StatelessWidget {
   });
 
   final RoutingRule rule;
+  final String? nodeName;
   final bool rulesActive;
   final bool showActionColors;
   final bool compact;
@@ -924,7 +1098,7 @@ class _EditableRuleRow extends StatelessWidget {
         scheme.tertiaryContainer,
         scheme.onTertiaryContainer,
       ),
-      (true, RuleTarget.proxy) => (
+      (true, RuleTarget.proxy || RuleTarget.node) => (
         scheme.primaryContainer,
         scheme.onPrimaryContainer,
       ),
@@ -967,9 +1141,18 @@ class _EditableRuleRow extends StatelessWidget {
                     horizontal: 8,
                     vertical: 4,
                   ),
-                  child: Text(
-                    _ruleTargetShortLabel(rule.target),
-                    style: actionStyle,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: compact ? 72 : 144),
+                    child: Text(
+                      _ruleActionLabel(
+                        rule.target,
+                        nodeName: nodeName,
+                        selected: true,
+                      ),
+                      style: actionStyle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
               ),
@@ -1056,20 +1239,15 @@ String _ruleKindLabel(RuleKind kind) => switch (kind) {
   RuleKind.ruleSet => '规则集',
 };
 
-String _ruleTargetLongLabel(RuleTarget target) => switch (target) {
-  RuleTarget.proxy => '按当前选择',
-  RuleTarget.direct => '直连',
-  RuleTarget.block => '阻断',
-  RuleTarget.manualGroup => '手动组',
-  RuleTarget.autoGroup => '自动组',
-};
-
-String _ruleTargetShortLabel(RuleTarget target) => switch (target) {
+String _ruleActionLabel(
+  RuleTarget target, {
+  String? nodeName,
+  bool selected = false,
+}) => switch (target) {
   RuleTarget.proxy => '代理',
   RuleTarget.direct => '直连',
   RuleTarget.block => '阻断',
-  RuleTarget.manualGroup => '手动组',
-  RuleTarget.autoGroup => '自动组',
+  RuleTarget.node => selected ? nodeName ?? '节点不可用' : '指定节点…',
 };
 
 String _ruleKindHint(RuleKind kind) => switch (kind) {

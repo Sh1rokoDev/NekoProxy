@@ -160,7 +160,30 @@ abstract interface class RuntimeConfigValidator implements RuntimeClient {
   Future<void> validateConfig(String config);
 }
 
-class DesktopRuntimeClient implements RuntimeConfigValidator {
+abstract interface class RuntimeDnsProbe {
+  Future<DnsProbeResult> probeDns(String host, {String url = ''});
+}
+
+class DnsProbeResult {
+  DnsProbeResult.fromJson(Map json)
+    : server = json['server'] as String?,
+      outbound = json['outbound'] as String?,
+      rule = json['rule'] as int?,
+      stage = json['stage'] as String?,
+      error = json['error'] as String?,
+      addresses = (json['ips'] as List? ?? const [])
+          .whereType<String>()
+          .toList();
+
+  final String? server;
+  final String? outbound;
+  final int? rule;
+  final String? stage;
+  final String? error;
+  final List<String> addresses;
+}
+
+class DesktopRuntimeClient implements RuntimeConfigValidator, RuntimeDnsProbe {
   DesktopRuntimeClient(this.paths);
 
   final AppPaths paths;
@@ -190,7 +213,80 @@ class DesktopRuntimeClient implements RuntimeConfigValidator {
       null;
 
   @override
-  Future<List<String>> systemDnsServers() async => const [];
+  Future<List<String>> systemDnsServers() async {
+    Future<String> run(String executable, List<String> args) async {
+      final result = await Process.run(
+        executable,
+        args,
+      ).timeout(const Duration(seconds: 3));
+      return result.exitCode == 0 ? result.stdout.toString() : '';
+    }
+
+    try {
+      if (Platform.isWindows) {
+        final raw = await run('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          r'''
+$interfaces = Get-NetIPInterface
+$routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0','::/0' -ErrorAction SilentlyContinue
+$routes | Sort-Object {
+  $route = $_
+  $route.RouteMetric + ($interfaces | Where-Object { $_.InterfaceIndex -eq $route.InterfaceIndex -and $_.AddressFamily -eq $route.AddressFamily } | Select-Object -First 1 -ExpandProperty InterfaceMetric)
+} | ForEach-Object {
+  (Get-DnsClientServerAddress -InterfaceIndex $_.InterfaceIndex).ServerAddresses
+}
+''',
+        ]);
+        return raw
+            .split(RegExp(r'\s+'))
+            .where((value) => value.isNotEmpty)
+            .toList();
+      }
+      if (Platform.isLinux) {
+        final routes = await Future.wait([
+          run('ip', ['route', 'show', 'default']),
+          run('ip', ['-6', 'route', 'show', 'default']),
+        ]);
+        final interfaces = RegExp(r'\bdev\s+(\S+)')
+            .allMatches(routes.join('\n'))
+            .map((match) => match.group(1)!)
+            .toSet();
+        final servers = <String>{};
+        for (final interface in interfaces) {
+          try {
+            final resolved = await run('resolvectl', ['dns', interface]);
+            if (resolved.contains(': ')) {
+              servers.addAll(
+                resolved.split(': ').last.trim().split(RegExp(r'\s+')),
+              );
+            }
+          } on ProcessException {
+            break;
+          }
+        }
+        if (servers.isNotEmpty) return servers.toList();
+        final contents = await File('/etc/resolv.conf').readAsString();
+        return RegExp(
+          r'^\s*nameserver\s+(\S+)',
+          multiLine: true,
+        ).allMatches(contents).map((match) => match.group(1)!).toList();
+      }
+    } on Exception {
+      return const [];
+    }
+    return const [];
+  }
+
+  @override
+  Future<DnsProbeResult> probeDns(String host, {String url = ''}) async {
+    final response = await _request('probeDns', {
+      'host': host,
+      if (url.isNotEmpty) 'url': url,
+    }, timeout: const Duration(seconds: 15));
+    return DnsProbeResult.fromJson(response['data'] as Map);
+  }
 
   @override
   Future<void> validateConfig(String config) async {

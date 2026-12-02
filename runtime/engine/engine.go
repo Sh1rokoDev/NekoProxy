@@ -18,6 +18,7 @@ import (
 	"github.com/gofrs/uuid/v5"
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/adapter"
+	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/trafficcontrol"
 	"github.com/sagernet/sing-box/common/urltest"
 	"github.com/sagernet/sing-box/option"
@@ -89,7 +90,7 @@ type Engine struct {
 	startedAt   time.Time
 	lastError   string
 	inboundPort int
-	serverByTag map[string]string
+	serverByTag map[string]probeServer
 	ctx         context.Context
 }
 
@@ -114,6 +115,11 @@ func decodeConfig(ctx context.Context, configData []byte) (option.Options, error
 	var options option.Options
 	if err := options.UnmarshalJSONContext(ctx, configData); err != nil {
 		return options, fmt.Errorf("decode configuration: %w", err)
+	}
+	if options.DNS != nil {
+		if err := validateDNSRegex(options.DNS.Rules); err != nil {
+			return options, err
+		}
 	}
 	return options, nil
 }
@@ -155,6 +161,7 @@ func (e *Engine) StartWithPlatform(configData []byte, platform adapter.PlatformI
 		return fmt.Errorf("start traffic manager: %w", err)
 	}
 	instance.Router().AppendTracker(manager)
+	instance.Router().AppendTracker(dnsProbeTracker{})
 	scope.Add(func() error {
 		manager.Clear()
 		return nil
@@ -186,23 +193,32 @@ func (e *Engine) StartWithPlatform(configData []byte, platform adapter.PlatformI
 
 // parseServerTags remembers each outbound's server endpoint. Probe diagnostics
 // need it to tell a slow resolver apart from a slow protocol handshake.
-func parseServerTags(configData []byte) map[string]string {
+type probeServer struct {
+	address  string
+	resolver *option.DomainResolveOptions
+}
+
+func parseServerTags(configData []byte) map[string]probeServer {
 	var raw struct {
 		Outbounds []struct {
-			Tag        string `json:"tag"`
-			Server     string `json:"server"`
-			ServerPort int    `json:"server_port"`
+			Tag        string                       `json:"tag"`
+			Server     string                       `json:"server"`
+			ServerPort int                          `json:"server_port"`
+			Resolver   *option.DomainResolveOptions `json:"domain_resolver"`
 		} `json:"outbounds"`
 	}
 	if err := json.Unmarshal(configData, &raw); err != nil {
 		return nil
 	}
-	servers := make(map[string]string, len(raw.Outbounds))
+	servers := make(map[string]probeServer, len(raw.Outbounds))
 	for _, outbound := range raw.Outbounds {
 		if outbound.Tag == "" || outbound.Server == "" {
 			continue
 		}
-		servers[outbound.Tag] = net.JoinHostPort(outbound.Server, strconv.Itoa(outbound.ServerPort))
+		servers[outbound.Tag] = probeServer{
+			address:  net.JoinHostPort(outbound.Server, strconv.Itoa(outbound.ServerPort)),
+			resolver: outbound.Resolver,
+		}
 	}
 	return servers
 }
@@ -394,6 +410,7 @@ func (e *Engine) Test(ctx context.Context, tags []string, testURL string) map[st
 	e.mu.RLock()
 	instance := e.instance
 	servers := e.serverByTag
+	engineCtx := e.ctx
 	e.mu.RUnlock()
 	result := make(map[string]any, len(tags))
 	if instance == nil {
@@ -432,7 +449,7 @@ func (e *Engine) Test(ctx context.Context, tags []string, testURL string) map[st
 			// Resolve the proxy server endpoint first: a cold lookup would
 			// otherwise be billed to the node's latency, and the resolved
 			// addresses are what the probe is about to dial.
-			dns := resolveEndpoint(probeCtx, servers[tag])
+			dns := resolveEndpoint(probeCtx, engineCtx, servers[tag])
 			probe, err := testOutbound(probeCtx, outbound, testURL)
 			output <- outcome{tag: tag, result: probe, dns: dns, err: err}
 		}()
@@ -474,20 +491,20 @@ type dnsInfo struct {
 
 // resolveEndpoint looks up a proxy server hostname through the same resolver
 // the outbound dialer will use, so the result is cached before the timed probe.
-func resolveEndpoint(ctx context.Context, server string) dnsInfo {
-	if ctx == nil || server == "" {
+func resolveEndpoint(ctx, engineCtx context.Context, server probeServer) dnsInfo {
+	if engineCtx == nil || server.address == "" {
 		return dnsInfo{}
 	}
-	host, _, err := net.SplitHostPort(server)
+	host, _, err := net.SplitHostPort(server.address)
 	if err != nil || host == "" {
 		return dnsInfo{err: err}
 	}
 	if address, parseErr := netip.ParseAddr(host); parseErr == nil {
 		return dnsInfo{addresses: []string{address.String()}}
 	}
-	router := service.FromContext[adapter.DNSRouter](ctx)
-	networkManager := service.FromContext[adapter.NetworkManager](ctx)
-	transportManager := service.FromContext[adapter.DNSTransportManager](ctx)
+	router := service.FromContext[adapter.DNSRouter](engineCtx)
+	networkManager := service.FromContext[adapter.NetworkManager](engineCtx)
+	transportManager := service.FromContext[adapter.DNSTransportManager](engineCtx)
 	if router == nil || networkManager == nil || transportManager == nil {
 		return dnsInfo{err: errors.New("dns router unavailable")}
 	}
@@ -495,6 +512,12 @@ func resolveEndpoint(ctx context.Context, server string) dnsInfo {
 	queryOptions := options.DomainResolveOptions
 	if transport, loaded := transportManager.Transport(options.DomainResolver); loaded {
 		queryOptions.Transport = transport
+	}
+	if server.resolver != nil && server.resolver.Server != "" {
+		queryOptions, err = dialer.NewDNSQueryOptions(engineCtx, server.resolver, false)
+		if err != nil {
+			return dnsInfo{err: err}
+		}
 	}
 	started := time.Now()
 	addresses, lookupErr := router.Lookup(ctx, host, queryOptions)

@@ -305,7 +305,17 @@ AllowedIPs = 172.16.0.7/16
 
   test('combined retains selector and wires nodes and direct DNS through the profile', () {
     final snapshot = _snapshot(OutboundMode.wireGuardProxy, '0.0.0.0/0')
-      ..subscriptions.add(_proxyGroup());
+      ..subscriptions.add(_proxyGroup())
+      ..rules.add(
+        RoutingRule(
+          id: 'pinned',
+          name: '固定出口',
+          kind: RuleKind.domain,
+          value: 'pinned.example',
+          target: RuleTarget.node,
+          nodeId: 'a',
+        ),
+      );
     final compiled = _compile(snapshot, CompileTarget.windows);
     final out = {
       for (final item in (compiled.json['outbounds'] as List).cast<Map>())
@@ -316,6 +326,11 @@ AllowedIPs = 172.16.0.7/16
     expect(out['proxy']?['outbounds'], ['node-a']);
     expect(out['node-a']?['detour'], 'direct');
     expect(out['node-a']?['domain_resolver'], {'server': 'dns-direct'});
+    expect(compiled.json['route']['rules'].last, {
+      'domain': ['pinned.example'],
+      'action': 'route',
+      'outbound': 'node-a',
+    });
     final servers = ((compiled.json['dns'] as Map)['servers'] as List)
         .cast<Map>();
     expect(
@@ -329,7 +344,20 @@ AllowedIPs = 172.16.0.7/16
     final offline = _compile(snapshot, CompileTarget.windows, testOnly: true);
     expect(offline.hasTunInbound, isFalse);
     expect(offline.encoded, isNot(contains('protect_windows')));
-    expect(offline.encoded, isNot(contains('block_uncovered')));
+    expect(offline.encoded, contains('"block_uncovered": true'));
+
+    snapshot.outboundMode = OutboundMode.wireGuard;
+    final standalone = _compile(snapshot, CompileTarget.windows);
+    expect(standalone.routeRuleNames, isEmpty);
+    expect(standalone.warnings, isNot(contains(contains('固定出口'))));
+    expect(ConfigCompiler.ruleTargetNodes(snapshot), isEmpty);
+    expect(
+      ConfigCompiler.previewRouting(
+        snapshot,
+        target: CompileTarget.windows,
+      ).activeRuleIds,
+      isEmpty,
+    );
   });
 
   test('chain only bypasses LAN addresses outside the WireGuard profile', () {

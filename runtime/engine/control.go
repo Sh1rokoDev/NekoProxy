@@ -19,6 +19,7 @@ type Request struct {
 	Tag          string             `json:"tag,omitempty"`
 	Tags         []string           `json:"tags,omitempty"`
 	URL          string             `json:"url,omitempty"`
+	Host         string             `json:"host,omitempty"`
 	Delays       map[string]*uint16 `json:"delays,omitempty"`
 }
 
@@ -166,6 +167,8 @@ func (s *Server) execute(ctx context.Context, request Request) Response {
 		return Response{OK: true, Data: map[string]any{"time": time.Now().UnixMilli()}}
 	case "status":
 		return Response{OK: true, Data: s.engine.Status()}
+	case "probeDns":
+		return Response{OK: true, Data: s.engine.ProbeDNS(ctx, request.Host, request.URL)}
 	case "traffic":
 		return Response{OK: true, Data: s.engine.Traffic()}
 	case "connections":

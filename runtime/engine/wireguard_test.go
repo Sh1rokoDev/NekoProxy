@@ -90,15 +90,20 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	    "address":["10.67.0.1/24","fd67::1/64"],"private_key":%q,"peers":[{"public_key":%q,"allowed_ips":["10.67.0.2/32","fd67::2/128"]}]}]}`,
 		port, serverKey, clientPublic))
 	client := start(fmt.Sprintf(`{"log":{"disabled":true},
-	  "dns":{"servers":[{"type":"neko-wireguard-dns","tag":"dns","servers":["10.67.0.3"],"detour":"direct"}]},
+	  "dns":{"strategy":"ipv4_only","final":"dns",
+	    "servers":[{"type":"neko-wireguard-dns","tag":"dns","servers":["10.67.0.3"],"detour":"direct"},
+	      {"type":"udp","tag":"routed-dns","server":"10.67.0.3","detour":"dns-dial"},
+	      {"type":"neko-dns-observed","tag":"dns-rule-1","server":"routed-dns","rule":1}],
+	    "rules":[{"domain":["wireguard.test"],"server":"dns-rule-1","action":"route"}]},
 	  "outbounds":[{"type":"direct","tag":"physical"},{"type":"neko-wireguard-route","tag":"direct","endpoint":"wg","physical":"physical","allowed_ips":["10.67.0.0/24","fd67::/64"],"resolver":"dns"},
+	    {"type":"neko-dns-dial","tag":"dns-dial","route":true},
 	    {"type":"http","tag":"proxy","server":"10.67.0.1","server_port":%d,"detour":"direct"},
 	    {"type":"http","tag":"proxy-unmatched","server":"127.0.0.1","server_port":%d,"detour":"direct"}],
 	  "endpoints":[{"type":"wireguard","tag":"wg","system":false,"address":["10.67.0.2/24","fd67::2/64"],"private_key":%q,
 	    "peers":[{"address":"127.0.0.1","port":%d,"public_key":%q,"allowed_ips":["10.67.0.0/24","fd67::/64"]}]}],
 	  "route":{"final":"direct","default_domain_resolver":{"server":"dns"},"rules":[
 	    {"inbound":["wg"],"action":"reject"},
-	    {"port":53,"action":"hijack-dns"},
+	    {"inbound":["tun-in"],"port":53,"action":"hijack-dns"},
 	    {"inbound":["tun-in"],"ip_cidr":["10.67.0.0/24","fd67::/64"],"action":"route","outbound":"wg"}]}}`,
 		servicePort, servicePort, clientKey, port, serverPublic))
 	get := func(tag, destination, want string) {
@@ -125,6 +130,9 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	get("direct", "10.67.0.1:"+serverPort, "via peer")
 	get("direct", "wireguard.test:"+serverPort, "via peer")
 	get("proxy", "192.0.2.1:80", "via proxy")
+	if result := client.ProbeDNS(context.Background(), "wireguard.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "10.67.0.1" || result.Rule != 1 || result.Outbound != "direct" {
+		t.Fatalf("routed DNS did not use the WireGuard peer: %+v", result)
+	}
 	probe := func(destination string) map[string]any {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -145,6 +153,12 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	})
 	if err := peer.Close(); err != nil {
 		t.Fatal(err)
+	}
+	dnsCtx, stopDNS := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	dnsResult := client.ProbeDNS(dnsCtx, "wireguard.test", "")
+	stopDNS()
+	if dnsResult.Error == "" {
+		t.Fatalf("routed DNS answered without the WireGuard peer: %+v", dnsResult)
 	}
 	get("direct", httpServer.Listener.Addr().String(), "via peer")
 	get("proxy-unmatched", "192.0.2.1:80", "via proxy")

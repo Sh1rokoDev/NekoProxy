@@ -388,7 +388,7 @@ enum RuleKind {
   bool get takesValue => this != RuleKind.privateIp;
 }
 
-enum RuleTarget { proxy, direct, block, manualGroup, autoGroup }
+enum RuleTarget { proxy, direct, block, node }
 
 enum RuleLogic { single, and, or }
 
@@ -418,6 +418,7 @@ class RoutingRule {
     required this.kind,
     required this.value,
     required this.target,
+    this.nodeId,
     this.enabled = true,
     this.logic = RuleLogic.single,
     List<RuleCondition>? conditions,
@@ -429,6 +430,7 @@ class RoutingRule {
   final RuleKind kind;
   String value;
   RuleTarget target;
+  final String? nodeId;
   bool enabled;
   RuleLogic logic;
   List<RuleCondition> conditions;
@@ -446,6 +448,7 @@ class RoutingRule {
     'kind': kind.name,
     'value': value,
     'target': target.name,
+    if (target == RuleTarget.node && nodeId != null) 'nodeId': nodeId,
     'enabled': enabled,
     'logic': logic.name,
     'conditions': conditions.map((e) => e.toJson()).toList(),
@@ -453,6 +456,13 @@ class RoutingRule {
   };
 
   factory RoutingRule.fromJson(Map<String, dynamic> json) {
+    final target = switch (json['target']) {
+      'direct' => RuleTarget.direct,
+      'block' => RuleTarget.block,
+      'node' => RuleTarget.node,
+      // Legacy manual and automatic groups now follow the current proxy mode.
+      _ => RuleTarget.proxy,
+    };
     return RoutingRule(
       id: json['id'] as String? ?? '',
       name: json['name'] as String? ?? '',
@@ -461,10 +471,11 @@ class RoutingRule {
         orElse: () => RuleKind.domainSuffix,
       ),
       value: json['value'] as String? ?? '',
-      target: RuleTarget.values.firstWhere(
-        (e) => e.name == json['target'],
-        orElse: () => RuleTarget.proxy,
-      ),
+      target: target,
+      nodeId: switch (json['nodeId']) {
+        final String id when target == RuleTarget.node && id.isNotEmpty => id,
+        _ => null,
+      },
       enabled: json['enabled'] as bool? ?? true,
       logic: RuleLogic.values.firstWhere(
         (e) => e.name == json['logic'],
@@ -479,6 +490,58 @@ class RoutingRule {
   }
 }
 
+enum DnsUpstreamRouting { legacy, direct, followRules }
+
+enum DnsMatch { domain, domainSuffix, domainKeyword, domainRegex }
+
+enum DnsTarget { direct, proxy, custom }
+
+class DnsRule {
+  const DnsRule({
+    required this.match,
+    required this.value,
+    required this.target,
+    this.server = '',
+    this.address = '',
+    this.backup = '',
+    this.enabled = true,
+  });
+
+  final DnsMatch match;
+  final String value;
+  final DnsTarget target;
+  final String server;
+  final String address;
+  final String backup;
+  final bool enabled;
+
+  Map<String, dynamic> toJson() => {
+    'match': match.name,
+    'value': value,
+    'target': target.name,
+    if (server.isNotEmpty) 'server': server,
+    if (address.isNotEmpty) 'address': address,
+    if (backup.isNotEmpty) 'backup': backup,
+    'enabled': enabled,
+  };
+
+  static DnsRule? fromJson(Map json) {
+    final match = DnsMatch.values.asNameMap()[json['match']];
+    final target = DnsTarget.values.asNameMap()[json['target']];
+    final value = json['value'];
+    if (match == null || target == null || value is! String) return null;
+    return DnsRule(
+      match: match,
+      value: value,
+      target: target,
+      server: json['server'] is String ? json['server'] as String : '',
+      address: json['address'] is String ? json['address'] as String : '',
+      backup: json['backup'] is String ? json['backup'] as String : '',
+      enabled: json['enabled'] != false,
+    );
+  }
+}
+
 class DnsSettings {
   DnsSettings({
     this.directServer = defaultDirectServer,
@@ -488,14 +551,26 @@ class DnsSettings {
     this.sniff = true,
     this.reverseMapping = true,
     this.timeout = '10s',
+    this.upstreamRouting = DnsUpstreamRouting.legacy,
+    this.bootstrapServerOverride = '',
+    this.bootstrapAddress = '',
+    this.nodeBootstrapServer = '',
+    this.nodeBootstrapAddress = '',
+    this.bootstrapBackup = '',
+    this.nodeBootstrapBackup = '',
+    this.directBackup = '',
+    this.proxyBackup = '',
+    this.directAddress = '',
+    this.proxyAddress = '',
+    this.useConfiguredDirect = false,
+    this.rules = const [],
   });
 
   static const defaultDirectServer = 'https://dns.alidns.com/dns-query';
   static const defaultProxyServer = 'https://dns.cloudflare.com/dns-query';
 
-  /// Bootstraps the DoH hostnames above. Android has no resolv.conf, so the
-  /// system resolver is unusable before the tunnel exists; a plain UDP server
-  /// at a fixed address always answers.
+  /// Historical bootstrap for the generated DoH presets. New DNS settings
+  /// prefer an independent resolver on the selected network or WireGuard.
   static const bootstrapServer = '223.5.5.5';
 
   String directServer;
@@ -505,6 +580,19 @@ class DnsSettings {
   bool sniff;
   bool reverseMapping;
   String timeout;
+  DnsUpstreamRouting upstreamRouting;
+  String bootstrapServerOverride;
+  String bootstrapAddress;
+  String nodeBootstrapServer;
+  String nodeBootstrapAddress;
+  String bootstrapBackup;
+  String nodeBootstrapBackup;
+  String directBackup;
+  String proxyBackup;
+  String directAddress;
+  String proxyAddress;
+  bool useConfiguredDirect;
+  List<DnsRule> rules;
 
   Map<String, dynamic> toJson() => {
     'directServer': directServer,
@@ -514,6 +602,24 @@ class DnsSettings {
     'sniff': sniff,
     'reverseMapping': reverseMapping,
     'timeout': timeout,
+    if (upstreamRouting != DnsUpstreamRouting.legacy)
+      'upstreamRouting': upstreamRouting.name,
+    if (bootstrapServerOverride.isNotEmpty)
+      'bootstrapServer': bootstrapServerOverride,
+    if (bootstrapAddress.isNotEmpty) 'bootstrapAddress': bootstrapAddress,
+    if (nodeBootstrapServer.isNotEmpty)
+      'nodeBootstrapServer': nodeBootstrapServer,
+    if (nodeBootstrapAddress.isNotEmpty)
+      'nodeBootstrapAddress': nodeBootstrapAddress,
+    if (bootstrapBackup.isNotEmpty) 'bootstrapBackup': bootstrapBackup,
+    if (nodeBootstrapBackup.isNotEmpty)
+      'nodeBootstrapBackup': nodeBootstrapBackup,
+    if (directBackup.isNotEmpty) 'directBackup': directBackup,
+    if (proxyBackup.isNotEmpty) 'proxyBackup': proxyBackup,
+    if (directAddress.isNotEmpty) 'directAddress': directAddress,
+    if (proxyAddress.isNotEmpty) 'proxyAddress': proxyAddress,
+    if (useConfiguredDirect) 'useConfiguredDirect': true,
+    if (rules.isNotEmpty) 'rules': rules.map((rule) => rule.toJson()).toList(),
   };
 
   factory DnsSettings.fromJson(Map<String, dynamic> json) {
@@ -525,6 +631,29 @@ class DnsSettings {
       sniff: json['sniff'] as bool? ?? true,
       reverseMapping: json['reverseMapping'] as bool? ?? true,
       timeout: json['timeout'] as String? ?? '10s',
+      upstreamRouting:
+          DnsUpstreamRouting.values.asNameMap()[json['upstreamRouting']] ??
+          DnsUpstreamRouting.legacy,
+      bootstrapServerOverride: json['bootstrapServer'] as String? ?? '',
+      bootstrapAddress: json['bootstrapAddress'] as String? ?? '',
+      nodeBootstrapServer: json['nodeBootstrapServer'] as String? ?? '',
+      nodeBootstrapAddress: json['nodeBootstrapAddress'] as String? ?? '',
+      bootstrapBackup: json['bootstrapBackup'] as String? ?? '',
+      nodeBootstrapBackup: json['nodeBootstrapBackup'] as String? ?? '',
+      directBackup: json['directBackup'] as String? ?? '',
+      proxyBackup: json['proxyBackup'] as String? ?? '',
+      directAddress: json['directAddress'] as String? ?? '',
+      proxyAddress: json['proxyAddress'] as String? ?? '',
+      useConfiguredDirect: json['useConfiguredDirect'] == true,
+      rules: switch (json['rules']) {
+        final List items =>
+          items
+              .whereType<Map>()
+              .map(DnsRule.fromJson)
+              .whereType<DnsRule>()
+              .toList(),
+        _ => const [],
+      },
     );
   }
 }
@@ -767,6 +896,8 @@ class AppSettings {
     this.minimizeToTray = true,
     this.ruleSetAutoUpdate = true,
     this.dns,
+    this.pendingDns,
+    this.previousDns,
     this.inbound,
     this.tun,
     this.advanced,
@@ -804,6 +935,8 @@ class AppSettings {
   bool minimizeToTray;
   bool ruleSetAutoUpdate;
   DnsSettings? dns;
+  DnsSettings? pendingDns;
+  DnsSettings? previousDns;
   InboundSettings? inbound;
   TunSettings? tun;
   AdvancedSettings? advanced;
@@ -835,6 +968,8 @@ class AppSettings {
     'minimizeToTray': minimizeToTray,
     'ruleSetAutoUpdate': ruleSetAutoUpdate,
     'dns': dnsOrDefault.toJson(),
+    if (pendingDns case final pending?) 'pendingDns': pending.toJson(),
+    if (previousDns case final previous?) 'previousDns': previous.toJson(),
     'inbound': inboundOrDefault.toJson(),
     'tun': tunOrDefault.toJson(),
     'advanced': advancedOrDefault.toJson(),
@@ -882,6 +1017,12 @@ class AppSettings {
       ruleSetAutoUpdate: json['ruleSetAutoUpdate'] as bool? ?? true,
       dns: json['dns'] is Map
           ? DnsSettings.fromJson(Map<String, dynamic>.from(json['dns'] as Map))
+          : null,
+      pendingDns: json['pendingDns'] is Map<String, dynamic>
+          ? DnsSettings.fromJson(json['pendingDns'] as Map<String, dynamic>)
+          : null,
+      previousDns: json['previousDns'] is Map<String, dynamic>
+          ? DnsSettings.fromJson(json['previousDns'] as Map<String, dynamic>)
           : null,
       inbound: json['inbound'] is Map
           ? InboundSettings.fromJson(

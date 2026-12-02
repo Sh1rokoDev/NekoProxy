@@ -14,6 +14,41 @@ void main() {
     expect(restored.toJson(), snapshot.toJson());
   });
 
+  test('旧分组动作迁移为代理，指定节点引用随备份往返', () async {
+    final source = AppSnapshot.empty();
+    final rule = RoutingRule(
+      id: 'pinned',
+      name: '固定出口',
+      kind: RuleKind.domainSuffix,
+      value: 'example.test',
+      target: RuleTarget.node,
+      nodeId: 'node-id',
+      enabled: false,
+    );
+    final data = source.toJson();
+    final legacyRules = [
+      for (final target in ['manualGroup', 'autoGroup'])
+        {...rule.toJson(), 'id': target, 'target': target}..remove('nodeId'),
+    ];
+    data['rules'] = [...legacyRules, rule.toJson()];
+    final backup = jsonDecode(await BackupService.export(source)) as Map;
+    backup['data'] = data;
+
+    for (final restored in [
+      AppSnapshot.fromJson(data),
+      await BackupService.import(jsonEncode(backup)),
+    ]) {
+      expect(restored.rules.map((rule) => rule.toJson()), [
+        for (final legacy in legacyRules) {...legacy, 'target': 'proxy'},
+        rule.toJson(),
+      ]);
+      final roundTrip = await BackupService.import(
+        await BackupService.export(restored),
+      );
+      expect(roundTrip.toJson(), restored.toJson());
+    }
+  });
+
   test('当前加密备份需要正确的密码', () async {
     final backup = await BackupService.export(
       snapshot,

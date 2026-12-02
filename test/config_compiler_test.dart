@@ -28,6 +28,72 @@ AppSnapshot snapshotWith(List<ProxyNode> nodes) {
 }
 
 void main() {
+  test('指定节点独立于代理选择模式，失效时保留匹配位置并阻断', () {
+    final pinned = node('b', autoEnabled: false);
+    final snapshot = snapshotWith([node('a'), pinned]);
+    final rule = RoutingRule(
+      id: 'pinned',
+      name: '固定出口',
+      kind: RuleKind.domain,
+      value: 'pinned.example',
+      target: RuleTarget.node,
+      nodeId: pinned.id,
+    );
+    snapshot.rules.insert(0, rule);
+    CompiledConfig compile() => ConfigCompiler.compile(
+      snapshot,
+      target: CompileTarget.windows,
+      cachePath: r'C:\data\cache.db',
+    );
+    Map<String, dynamic> firstEditable(CompiledConfig config) {
+      final index = config.routeRuleNames.keys.first;
+      expect(config.routeRuleNames[index], rule.name);
+      return (config.json['route']['rules'] as List)[index]
+          as Map<String, dynamic>;
+    }
+
+    for (final mode in SelectionMode.values) {
+      snapshot.settings.selectionMode = mode;
+      expect(firstEditable(compile()), {
+        'domain': ['pinned.example'],
+        'action': 'route',
+        'outbound': ConfigCompiler.nodeTag(pinned),
+      });
+    }
+
+    // Even a matching tag does not identify the generated node once replaced.
+    snapshot.advancedJson = {
+      'outbounds': [
+        {'type': 'direct', 'tag': ConfigCompiler.nodeTag(pinned)},
+        {'type': 'direct', 'tag': ConfigCompiler.directTag},
+        {'type': 'direct', 'tag': ConfigCompiler.proxyTag},
+        {'type': 'direct', 'tag': ConfigCompiler.autoTag},
+      ],
+    };
+    for (var state = 0; state < 3; state++) {
+      final config = compile();
+      expect(firstEditable(config), {
+        'domain': ['pinned.example'],
+        'action': 'reject',
+      });
+      expect(config.warnings, contains(contains('固定出口')));
+      expect(ConfigCompiler.ruleTargetNodes(snapshot), isNot(contains(pinned)));
+      expect(
+        ConfigCompiler.previewRouting(
+          snapshot,
+          target: CompileTarget.windows,
+        ).activeRuleIds,
+        contains(rule.id),
+      );
+      if (state == 0) {
+        snapshot.advancedJson = {};
+        pinned.outbound['type'] = 'selector';
+      } else if (state == 1) {
+        snapshot.subscriptions.single.nodes.remove(pinned);
+      }
+    }
+  });
+
   test('Linux TUN keeps a separate interface and route slots', () {
     final snapshot = snapshotWith([node('a')]);
     final localOnly = ConfigCompiler.compile(

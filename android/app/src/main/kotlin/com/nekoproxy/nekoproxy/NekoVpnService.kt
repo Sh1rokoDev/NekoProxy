@@ -135,6 +135,11 @@ class NekoVpnService : VpnService() {
             }
         }
 
+        fun probeDns(host: String, url: String): Map<String, Any?> {
+            val current = engine ?: return mapOf("stage" to "runtime", "error" to "核心未运行")
+            return jsonToMap(JSONObject(current.probeDNS(host, url)))
+        }
+
         fun traffic(): Map<String, Any?> {
             val current = engine ?: return emptyMap()
             return try {

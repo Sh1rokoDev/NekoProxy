@@ -9,7 +9,6 @@ import android.content.pm.PermissionInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -110,6 +109,12 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "systemDns" -> runAsync(result) { systemDnsServers() }
+                "probeDns" -> runAsync(result, "dns_probe") {
+                    NekoVpnService.probeDns(
+                        requireNotNull(call.argument<String>("host")),
+                        call.argument<String>("url") ?: "",
+                    )
+                }
                 "validateConfig" -> runAsync(result, "invalid_config") {
                     try {
                         Mobile.validateConfig(requireNotNull(call.arguments as? String))
@@ -348,25 +353,14 @@ class MainActivity : FlutterActivity() {
      */
     private fun systemDnsServers(): List<String> {
         val manager = getSystemService(ConnectivityManager::class.java) ?: return emptyList()
-        val ranked = ArrayList<Pair<Int, List<String>>>()
-        for (network in manager.allNetworks) {
-            val capabilities = manager.getNetworkCapabilities(network) ?: continue
-            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            val rank = when {
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 1
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
-                else -> 3
-            }
-            val properties = manager.getLinkProperties(network) ?: continue
-            val servers = properties.dnsServers
-                .mapNotNull { address -> address.hostAddress?.takeIf { it.contains('.') } }
-                .distinct()
-            if (servers.isNotEmpty()) ranked.add(rank to servers)
-        }
-        ranked.sortBy { it.first }
-        return ranked.flatMap { it.second }.distinct()
+        val network = AndroidNetworkMonitor.underlyingNetwork(manager) ?: return emptyList()
+        val properties = manager.getLinkProperties(network) ?: return emptyList()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            properties.privateDnsServerName != null
+        ) return emptyList()
+        return properties.dnsServers
+            .filterNot { it.isLoopbackAddress || it.isLinkLocalAddress }
+            .mapNotNull { it.hostAddress }.distinct()
     }
 
     private fun listLaunchableApps(): List<Map<String, Any?>> {

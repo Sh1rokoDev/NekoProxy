@@ -57,6 +57,10 @@ func (e *Engine) StatusJSON() string {
 	return marshal(e.inner.Status())
 }
 
+func (e *Engine) ProbeDNS(host, url string) string {
+	return marshal(e.inner.ProbeDNS(context.Background(), host, url))
+}
+
 func (e *Engine) TrafficJSON() string {
 	return marshal(e.inner.Traffic())
 }

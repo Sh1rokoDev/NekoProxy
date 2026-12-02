@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'cidr_routes.dart';
 import 'config_policy.dart';
+import 'dns_configuration.dart';
 import 'models.dart';
 
 class ConfigCompileException implements Exception {
@@ -225,6 +226,27 @@ class ConfigCompiler {
 
   static String nodeTag(ProxyNode node) => 'node-${node.id}';
 
+  static Iterable<ProxyNode> ruleTargetNodes(AppSnapshot snapshot) =>
+      _ruleTargetNodes(snapshot, _generatedNodes(snapshot));
+
+  static Iterable<ProxyNode> _generatedNodes(AppSnapshot snapshot) sync* {
+    if (snapshot.outboundMode == OutboundMode.wireGuard) return;
+    final seenIds = <String>{};
+    for (final node in snapshot.allNodes) {
+      if (_isSupportedOutbound(node.outbound) && seenIds.add(node.id)) {
+        yield node;
+      }
+    }
+  }
+
+  static Iterable<ProxyNode> _ruleTargetNodes(
+    AppSnapshot snapshot,
+    Iterable<ProxyNode> nodes,
+  ) =>
+      snapshot.useCustomConfig || snapshot.advancedJson.containsKey('outbounds')
+      ? const []
+      : nodes;
+
   static Map<String, dynamic> subscriptionOutbound(ProxyNode node) =>
       Map<String, dynamic>.of(node.outbound)
         ..remove('tag')
@@ -269,6 +291,7 @@ class ConfigCompiler {
     String? logPath,
     bool testOnly = false,
     List<String> systemDnsServers = const [],
+    bool legacyUsesSystemDns = true,
   }) {
     if (snapshot.useCustomConfig) {
       if (testOnly) {
@@ -308,12 +331,7 @@ class ConfigCompiler {
       }
     }
 
-    final seenIds = <String>{};
-    final nodes = (wireGuardOnly ? const <ProxyNode>[] : snapshot.allNodes)
-        .where(
-          (node) => _isSupportedOutbound(node.outbound) && seenIds.add(node.id),
-        )
-        .toList();
+    final nodes = _generatedNodes(snapshot).toList();
     if (nodes.isEmpty && !wireGuardOnly) {
       throw const ConfigCompileException('没有可用的节点，请先导入订阅或节点。');
     }
@@ -398,6 +416,7 @@ class ConfigCompiler {
     }
 
     final systemDns = _systemDnsAddress(systemDnsServers);
+    final legacySystemDns = legacyUsesSystemDns ? systemDns : null;
     final availableRuleSets =
         ruleSetPaths ??
         {
@@ -408,14 +427,14 @@ class ConfigCompiler {
         ? snapshot.activeRuleSetTags(availableRuleSets.containsKey)
         : const <String>{};
     final dns = testOnly
-        ? _buildTestDns(snapshot, warnings, systemDns)
+        ? _buildTestDns(snapshot, warnings, legacySystemDns)
         : _buildDns(
             snapshot,
             target,
             useTun,
             proxyGroupTag,
             warnings,
-            systemDns,
+            legacySystemDns,
             activeRuleSets,
           );
     final editableRules = <int, RoutingRule>{};
@@ -423,18 +442,21 @@ class ConfigCompiler {
         ? <String, dynamic>{
             'final': proxyTag,
             'default_domain_resolver': {
-              'server': systemDns == null ? 'dns-direct' : systemTag,
+              'server': legacySystemDns == null ? 'dns-direct' : systemTag,
             },
           }
         : _buildRoute(
             snapshot,
             useTun,
             proxyGroupTag,
-            autoNodes.isNotEmpty,
+            {
+              for (final node in _ruleTargetNodes(snapshot, nodes))
+                node.id: nodeTag(node),
+            },
             warnings,
             availableRuleSets,
             activeRuleSets,
-            systemDns,
+            legacySystemDns,
             editableRules,
           );
     final inbounds = <Map<String, dynamic>>[
@@ -485,11 +507,33 @@ class ConfigCompiler {
       );
       if (wireGuardOnly) editableRules.clear();
     }
+    if (!wireGuardOnly) {
+      try {
+        _applyDnsSettings(
+          snapshot,
+          dns,
+          route,
+          outbounds,
+          nodeTags,
+          proxyGroupTag,
+          systemDns,
+          wireGuard,
+          testOnly: testOnly,
+          allowTunnelIpv6:
+              target != CompileTarget.android ||
+              !useTun ||
+              settings.tunOrDefault.ipv6,
+        );
+      } on FormatException catch (error) {
+        throw ConfigCompileException(error.message);
+      }
+    }
     final generatedRules = route['rules'];
 
     if (!testOnly && snapshot.advancedJson.isNotEmpty) {
       _deepMerge(config, snapshot.advancedJson, warnings);
     }
+    _protectDnsDialers(config, outbounds, dns);
 
     _validateDesktopProxy(config, target);
     final violations = ConfigPolicy.validate(config);
@@ -537,9 +581,7 @@ class ConfigCompiler {
     } else {
       final paths =
           ruleSetPaths ?? {for (final tag in builtInRuleSetTags) tag: tag};
-      final nodes = snapshot.allNodes.where(
-        (node) => _isSupportedOutbound(node.outbound),
-      );
+      final nodes = _generatedNodes(snapshot).toList();
       final hasAutoGroup = autoCandidates(
         nodes,
         snapshot.subscriptions,
@@ -554,7 +596,10 @@ class ConfigCompiler {
             ? snapshot.settings.vpnEnabled
             : snapshot.settings.tunEnabled,
         proxyGroup,
-        hasAutoGroup,
+        {
+          for (final node in _ruleTargetNodes(snapshot, nodes))
+            node.id: nodeTag(node),
+        },
         [],
         paths,
         snapshot.activeRuleSetTags(paths.containsKey),
@@ -634,6 +679,7 @@ class ConfigCompiler {
     final useIpv6ForDns = _hasTunInbound(inbounds)
         ? useIpv6ForTun
         : hasIpv6Tunnel;
+    final fullTunnel = _isFullWireGuard(profile, useIpv6: useIpv6ForDns);
     final hasDomainPeer = profile.peers.any(
       (peer) => InternetAddress.tryParse(peer['address'] as String) == null,
     );
@@ -656,6 +702,7 @@ class ConfigCompiler {
       'physical': physicalTag,
       'allowed_ips': allowedIps,
       'resolver': 'dns-direct',
+      if (fullTunnel && !restrictUncovered) 'block_uncovered': true,
       // Without TUN, restrict proxy dials locally without changing the firewall.
       if (restrictUncovered)
         (forwardTunPackets ? 'protect_windows' : 'block_uncovered'): true,
@@ -669,13 +716,35 @@ class ConfigCompiler {
     }
     final servers = (dns['servers'] as List).cast<Map<String, dynamic>>();
     servers.removeWhere((server) => server['tag'] == systemTag);
-    for (final server in servers.where((server) => server['type'] == 'local')) {
+    for (var index = 0; index < servers.length; index++) {
+      final server = servers[index];
+      if (server['type'] != 'local') continue;
+      if (fullTunnel) {
+        if (profile.dns.isEmpty) {
+          throw const ConfigCompileException(
+            'WireGuard 全隧道的系统 DNS 需要在 WireGuard 配置中填写明确 DNS 地址',
+          );
+        }
+        servers[index] = {
+          'tag': server['tag'],
+          'type': 'neko-wireguard-dns',
+          'servers': profile.dns,
+          'search_domains': profile.searchDomains,
+          'detour': directTag,
+        };
+        continue;
+      }
       server['prefer_go'] = true;
       server['detour'] = server['tag'] == 'dns-proxy'
           ? (route['final'] == autoTag ? autoTag : proxyTag)
           : directTag;
     }
     if (hasDomainPeer) {
+      if (fullTunnel && systemDns == null) {
+        throw const ConfigCompileException(
+          '找不到用于建立 WireGuard 的物理网络 DNS，请为 WireGuard 对端填写 IP 地址',
+        );
+      }
       servers.add({
         'tag': wireGuardBootstrapTag,
         if (systemDns == null)
@@ -693,13 +762,13 @@ class ConfigCompiler {
         profile.dns.isEmpty
             ? {
                 'tag': 'dns-direct',
-                if (systemDns == null) ...{
+                if (systemDns == null && !fullTunnel) ...{
                   'type': 'local',
                   'prefer_go': true,
                   'detour': directTag,
                 } else ...{
                   'type': 'udp',
-                  'server': systemDns,
+                  'server': systemDns ?? DnsSettings.bootstrapServer,
                   'detour': directTag,
                 },
               }
@@ -779,6 +848,429 @@ class ConfigCompiler {
               'outbound': wireGuardTag,
             },
         ];
+    }
+  }
+
+  static bool _isFullWireGuard(WireGuardConfig profile, {bool useIpv6 = true}) {
+    final addresses = (profile.options['address'] as List<String>);
+    final families = [
+      if (addresses.any((value) => !value.contains(':')) &&
+          profile.allowedIps.any((value) => !value.contains(':')))
+        '0.0.0.0/0',
+      if (useIpv6 &&
+          addresses.any((value) => value.contains(':')) &&
+          profile.allowedIps.any((value) => value.contains(':')))
+        '::/0',
+    ];
+    return families.isNotEmpty &&
+        subtractRoutePrefixes(families, profile.allowedIps).isEmpty;
+  }
+
+  static void _applyDnsSettings(
+    AppSnapshot snapshot,
+    Map<String, dynamic> dns,
+    Map<String, dynamic> route,
+    List<Map<String, dynamic>> outbounds,
+    Map<String, String> nodeTags,
+    String proxyGroupTag,
+    String? systemDns,
+    WireGuardConfig? wireGuard, {
+    required bool allowTunnelIpv6,
+    required bool testOnly,
+  }) {
+    final settings = snapshot.settings.dnsOrDefault;
+    final activeRules =
+        !testOnly &&
+            snapshot.settings.splitMode == SplitMode.rule &&
+            settings.dnsRouting
+        ? settings.rules.indexed.where((entry) => entry.$2.enabled)
+        : const <(int, DnsRule)>[];
+    final legacy = settings.upstreamRouting == DnsUpstreamRouting.legacy;
+    final explicit =
+        !legacy ||
+        settings.directAddress.isNotEmpty ||
+        settings.proxyAddress.isNotEmpty ||
+        settings.bootstrapServerOverride.isNotEmpty ||
+        settings.nodeBootstrapServer.isNotEmpty ||
+        settings.bootstrapBackup.isNotEmpty ||
+        settings.nodeBootstrapBackup.isNotEmpty ||
+        settings.directBackup.isNotEmpty ||
+        settings.proxyBackup.isNotEmpty ||
+        settings.useConfiguredDirect;
+    final useCustom = activeRules.any(
+      (entry) => entry.$2.target == DnsTarget.custom,
+    );
+    if (!explicit && activeRules.isEmpty) return;
+
+    final servers = (dns['servers'] as List).cast<Map<String, dynamic>>();
+    final fullTunnel = outbounds.any(
+      (item) => item['tag'] == directTag && item['block_uncovered'] == true,
+    );
+    var bootstrapStrategy = 'prefer_ipv4';
+    if (fullTunnel && wireGuard != null) {
+      final addresses = wireGuard.options['address'] as List<String>;
+      final ipv4 =
+          addresses.any((value) => !value.contains(':')) &&
+          wireGuard.allowedIps.any((value) => !value.contains(':'));
+      final ipv6 =
+          addresses.any((value) => value.contains(':')) &&
+          wireGuard.allowedIps.any((value) => value.contains(':'));
+      if (!ipv4 && ipv6) {
+        bootstrapStrategy = 'ipv6_only';
+      } else if (!ipv6 || !allowTunnelIpv6) {
+        bootstrapStrategy = 'ipv4_only';
+      }
+    }
+
+    String addDialer(
+      String tag, {
+      required String next,
+      required String pin,
+      required String host,
+      String? resolver,
+      bool follow = false,
+    }) {
+      final dialTag = 'neko-dial-$tag';
+      outbounds.add({
+        'type': dnsDialType,
+        'tag': dialTag,
+        if (!follow) 'outbound': next,
+        if (follow) 'route': true,
+        if (pin.isNotEmpty) 'address': pin,
+        if (host.isNotEmpty) 'host': host,
+        'resolver': ?resolver,
+        if (resolver != null) 'strategy': bootstrapStrategy,
+      });
+      return dialTag;
+    }
+
+    void addBootstrap(String tag, String value, String address) {
+      final endpoint = DnsEndpoint.parse(value);
+      final pin = dnsPinnedAddress(address);
+      if (endpoint.isLocal || endpoint.needsResolution != pin.isNotEmpty) {
+        throw const FormatException('引导 DNS 需要明确的连接 IP');
+      }
+      servers.add(
+        endpoint.config(
+          tag,
+          pin.isEmpty
+              ? directTag
+              : addDialer(tag, next: directTag, pin: pin, host: endpoint.host),
+        ),
+      );
+    }
+
+    void setBootstrapBackup(String tag, String backup, {String? inherit}) {
+      if (backup.isEmpty) return;
+      final index = servers.indexWhere((server) => server['tag'] == tag);
+      if (index < 0 && inherit == null) {
+        addBootstrap(tag, backup, '');
+        return;
+      }
+      final primary = inherit ?? '$tag-transport';
+      final fallback = '$tag-fallback';
+      if (index >= 0) servers[index] = {...servers[index], 'tag': primary};
+      addBootstrap(fallback, backup, '');
+      servers.add({
+        'tag': tag,
+        'type': 'neko-dns-observed',
+        'server': primary,
+        'fallback': fallback,
+      });
+    }
+
+    if (explicit || useCustom) {
+      if (settings.bootstrapServerOverride.isNotEmpty) {
+        addBootstrap(
+          dnsUpstreamBootstrap,
+          settings.bootstrapServerOverride,
+          settings.bootstrapAddress,
+        );
+      } else if (wireGuard != null && wireGuard.dns.isNotEmpty) {
+        servers.add({
+          'tag': dnsUpstreamBootstrap,
+          'type': 'neko-wireguard-dns',
+          'servers': wireGuard.dns,
+          'detour': directTag,
+        });
+      } else if (systemDns != null && !fullTunnel) {
+        addBootstrap(dnsUpstreamBootstrap, systemDns, '');
+      }
+      if (settings.nodeBootstrapServer.isNotEmpty) {
+        addBootstrap(
+          dnsNodeBootstrap,
+          settings.nodeBootstrapServer,
+          settings.nodeBootstrapAddress,
+        );
+      }
+      setBootstrapBackup(dnsUpstreamBootstrap, settings.bootstrapBackup);
+      setBootstrapBackup(
+        dnsNodeBootstrap,
+        settings.nodeBootstrapBackup,
+        inherit:
+            settings.nodeBootstrapServer.isEmpty &&
+                servers.any((entry) => entry['tag'] == dnsUpstreamBootstrap)
+            ? dnsUpstreamBootstrap
+            : null,
+      );
+    }
+    final hasBootstrap = servers.any(
+      (server) => server['tag'] == dnsUpstreamBootstrap,
+    );
+    final nodeResolver =
+        servers.any((entry) => entry['tag'] == dnsNodeBootstrap)
+        ? dnsNodeBootstrap
+        : hasBootstrap
+        ? dnsUpstreamBootstrap
+        : null;
+    if (explicit) {
+      for (final outbound in outbounds) {
+        if (!nodeTags.containsValue(outbound['tag'])) continue;
+        final host = outbound['server'];
+        if (host is! String || InternetAddress.tryParse(host) != null) continue;
+        if (nodeResolver == null) {
+          throw const FormatException('代理节点使用域名，请配置可用的代理节点域名解析服务器');
+        }
+        outbound['domain_resolver'] = {
+          'server': nodeResolver,
+          'strategy': bootstrapStrategy,
+        };
+      }
+      route['default_domain_resolver'] = {'server': 'dns-direct'};
+    }
+    if (testOnly) return;
+    final rules = (dns['rules'] as List).cast<Map<String, dynamic>>();
+
+    Map<String, dynamic> server(
+      String tag,
+      String value,
+      String address,
+      String next,
+    ) {
+      var endpoint = DnsEndpoint.parse(value);
+      final pin = dnsPinnedAddress(address);
+      final follow = settings.upstreamRouting == DnsUpstreamRouting.followRules;
+      if (endpoint.isLocal) {
+        if (wireGuard != null && wireGuard.dns.isNotEmpty) {
+          return {
+            'tag': tag,
+            'type': 'neko-wireguard-dns',
+            'servers': wireGuard.dns,
+            'search_domains': wireGuard.searchDomains,
+            'detour': follow
+                ? addDialer(tag, next: next, pin: '', host: '', follow: true)
+                : next,
+          };
+        }
+        if (systemDns == null || fullTunnel) {
+          throw const FormatException('当前没有符合出站约束的系统 DNS，请填写明确的 DNS 地址');
+        }
+        endpoint = DnsEndpoint.parse(systemDns);
+      }
+      String? resolver;
+      if (endpoint.needsResolution && pin.isEmpty) {
+        final preset =
+            value == DnsSettings.defaultDirectServer ||
+            value == DnsSettings.defaultProxyServer;
+        resolver = hasBootstrap
+            ? dnsUpstreamBootstrap
+            : legacy && preset
+            ? bootstrapTag
+            : null;
+        if (resolver == null) {
+          throw const FormatException('请配置 DNS 服务器域名解析，或为上游填写连接 IP');
+        }
+      }
+      return endpoint.config(
+        tag,
+        addDialer(
+          tag,
+          next: next,
+          pin: pin,
+          host: endpoint.host,
+          resolver: resolver,
+          follow: follow,
+        ),
+      );
+    }
+
+    final backups = <String, Map<String, dynamic>>{};
+    if (explicit) {
+      for (final (tag, value, pin, backup, next) in [
+        (
+          'dns-direct',
+          settings.directServer,
+          settings.directAddress,
+          settings.directBackup,
+          directTag,
+        ),
+        (
+          'dns-proxy',
+          settings.proxyServer,
+          settings.proxyAddress,
+          settings.proxyBackup,
+          legacy ? proxyGroupTag : directTag,
+        ),
+      ]) {
+        if (backup.isNotEmpty) {
+          backups[tag] = server('$tag-fallback', backup, '', next);
+        }
+        if (tag == 'dns-direct' &&
+            legacy &&
+            wireGuard?.dns.isNotEmpty == true &&
+            !settings.useConfiguredDirect &&
+            pin.isEmpty) {
+          continue;
+        }
+        final old = servers.indexWhere((item) => item['tag'] == tag);
+        servers[old] = server(tag, value, pin, next);
+      }
+    }
+    final customTags = <(String, String, String), String>{};
+    final compiledRules = <Map<String, dynamic>>[];
+    final ruleTransports = <Map<String, dynamic>>[];
+    for (final (index, rule) in activeRules) {
+      final match = dnsRuleCondition(rule);
+      final tag = switch (rule.target) {
+        DnsTarget.direct => 'dns-direct',
+        DnsTarget.proxy => 'dns-proxy',
+        DnsTarget.custom => customTags.putIfAbsent(
+          (rule.server.trim(), rule.address.trim(), rule.backup.trim()),
+          () {
+            final tag = 'dns-custom-${customTags.length + 1}';
+            servers.add(server(tag, rule.server, rule.address, directTag));
+            if (rule.backup.isNotEmpty) {
+              backups[tag] = server(
+                '$tag-fallback',
+                rule.backup,
+                '',
+                directTag,
+              );
+            }
+            return tag;
+          },
+        ),
+      };
+      final ruleTag = 'dns-rule-${index + 1}';
+      ruleTransports.add({
+        'tag': ruleTag,
+        'type': 'neko-dns-observed',
+        'server': tag,
+        'rule': index + 1,
+      });
+      compiledRules.add({
+        match.key: [match.value],
+        'action': 'route',
+        'server': ruleTag,
+      });
+    }
+    rules.insertAll(0, compiledRules);
+    for (var index = servers.length - 1; index >= 0; index--) {
+      final entry = servers[index];
+      final tag = entry['tag'] as String;
+      if (!const {'dns-direct', 'dns-proxy'}.contains(tag) &&
+          !tag.startsWith('dns-custom-')) {
+        continue;
+      }
+      final transportTag = '$tag-transport';
+      servers[index] = {...entry, 'tag': transportTag};
+      servers.insert(index, {
+        'tag': tag,
+        'type': 'neko-dns-observed',
+        'server': transportTag,
+        if (backups.containsKey(tag)) 'fallback': '$tag-fallback',
+      });
+    }
+    servers
+      ..addAll(backups.values)
+      ..addAll(ruleTransports);
+  }
+
+  static void _protectDnsDialers(
+    Map<String, dynamic> config,
+    List<Map<String, dynamic>> generated,
+    Map<String, dynamic> generatedDns,
+  ) {
+    if (!generated.any((outbound) => outbound['type'] == dnsDialType) &&
+        !(generatedDns['servers'] as List).whereType<Map>().any(
+          (entry) => entry['type'] == 'neko-dns-observed',
+        )) {
+      return;
+    }
+    final outbounds = config['outbounds'];
+    final dns = config['dns'];
+    final route = config['route'];
+    if (outbounds is! List || dns is! Map || route is! Map) {
+      throw const ConfigCompileException('高级 JSON 与生成的 DNS 上游配置冲突');
+    }
+    if (dns['servers'] is! List ||
+        (dns['rules'] != null && dns['rules'] is! List)) {
+      throw const ConfigCompileException('高级 JSON 中的 DNS 服务器和规则须使用数组');
+    }
+    final outboundTags = outbounds
+        .whereType<Map>()
+        .map((entry) => entry['tag'])
+        .toSet();
+    final servers = (dns['servers'] as List?)?.whereType<Map>().toList() ?? [];
+    final tags = servers.map((entry) => entry['tag']).toSet();
+    final dnsRules = (dns['rules'] as List?)?.whereType<Map>() ?? const [];
+    if ((dns['final'] != null && !tags.contains(dns['final'])) ||
+        dnsRules.any(
+          (rule) => rule['server'] != null && !tags.contains(rule['server']),
+        ) ||
+        servers.any(
+          (entry) =>
+              entry['detour'] != null &&
+              !outboundTags.contains(entry['detour']),
+        ) ||
+        servers.any(
+          (entry) =>
+              entry['type'] == 'neko-dns-observed' &&
+              (!tags.contains(entry['server']) ||
+                  (entry['fallback'] != null &&
+                      !tags.contains(entry['fallback']))),
+        ) ||
+        outbounds.whereType<Map>().any((entry) {
+          final resolver = entry['type'] == dnsDialType
+              ? entry['resolver']
+              : (entry['domain_resolver'] is Map
+                    ? (entry['domain_resolver'] as Map)['server']
+                    : null);
+          return resolver != null && !tags.contains(resolver);
+        })) {
+      throw const ConfigCompileException('DNS 配置引用了不存在的服务器或出站，请检查高级 JSON');
+    }
+    final rules = route['rules'];
+    if (rules is! List) return;
+    for (var index = 0; index < rules.length; index++) {
+      final rule = rules[index];
+      if (rule is! Map ||
+          !const {'sniff', 'hijack-dns'}.contains(rule['action'])) {
+        continue;
+      }
+      const actionKeys = {'action', 'sniffer', 'timeout'};
+      final condition = <String, dynamic>{
+        for (final entry in rule.entries)
+          if (!actionKeys.contains(entry.key)) entry.key as String: entry.value,
+      };
+      rules[index] = <String, dynamic>{
+        if (condition.isEmpty) ...{
+          'inbound': [dnsInternalInbound],
+          'invert': true,
+        } else ...{
+          'type': 'logical',
+          'mode': 'and',
+          'rules': [
+            condition,
+            {
+              'inbound': [dnsInternalInbound],
+              'invert': true,
+            },
+          ],
+        },
+        for (final entry in rule.entries)
+          if (actionKeys.contains(entry.key)) entry.key as String: entry.value,
+      };
     }
   }
 
@@ -889,23 +1381,20 @@ class ConfigCompiler {
     };
   }
 
-  /// Only plain IPv4 servers are usable as a fixed UDP endpoint; IPv6
-  /// link-local entries from LinkProperties cannot be dialed without a scope.
   static String? _systemDnsAddress(List<String> servers) {
     for (final raw in servers) {
       final value = raw.trim();
-      final match = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$')
-          .firstMatch(value);
-      if (match == null) continue;
-      var valid = true;
-      for (var i = 1; i <= 4; i++) {
-        final octet = int.parse(match.group(i)!);
-        if (octet > 255) {
-          valid = false;
-          break;
-        }
+      final address = InternetAddress.tryParse(value);
+      // Loopback stubs can point back into the TUN, and link-local IPv6
+      // resolvers need an interface scope that the generated endpoint lacks.
+      if (address != null &&
+          !address.isLoopback &&
+          !address.isLinkLocal &&
+          !address.isMulticast &&
+          !value.contains('%') &&
+          !address.rawAddress.every((byte) => byte == 0)) {
+        return address.address;
       }
-      if (valid) return value;
     }
     return null;
   }
@@ -1070,7 +1559,7 @@ class ConfigCompiler {
     AppSnapshot snapshot,
     bool useTun,
     String proxyGroupTag,
-    bool hasAutoGroup,
+    Map<String, String> ruleNodeTags,
     List<String> warnings,
     Map<String, String> ruleSetPaths,
     Set<String> activeRuleSets,
@@ -1093,13 +1582,14 @@ class ConfigCompiler {
     if (useTun) {
       rules.add({'protocol': 'dns', 'action': 'hijack-dns'});
     }
-    if (mode == SplitMode.rule) {
+    if (mode == SplitMode.rule &&
+        snapshot.outboundMode != OutboundMode.wireGuard) {
       for (final rule in snapshot.rules) {
         if (!rule.enabled) continue;
         final built = _buildRule(
           rule,
           proxyGroupTag,
-          hasAutoGroup,
+          ruleNodeTags,
           warnings,
           activeRuleSets,
         );
@@ -1145,7 +1635,7 @@ class ConfigCompiler {
   static Map<String, dynamic>? _buildRule(
     RoutingRule rule,
     String proxyGroupTag,
-    bool hasAutoGroup,
+    Map<String, String> ruleNodeTags,
     List<String> warnings,
     Set<String> activeRuleSets,
   ) {
@@ -1190,17 +1680,14 @@ class ConfigCompiler {
         match['outbound'] = directTag;
       case RuleTarget.block:
         match['action'] = 'reject';
-      case RuleTarget.manualGroup:
-        match['action'] = 'route';
-        match['outbound'] = proxyTag;
-      case RuleTarget.autoGroup:
-        if (hasAutoGroup) {
-          match['action'] = 'route';
-          match['outbound'] = autoTag;
+      case RuleTarget.node:
+        final outbound = ruleNodeTags[rule.nodeId];
+        if (outbound == null) {
+          warnings.add('规则「${rule.name}」指定的节点不可用，命中时将阻断。');
+          match['action'] = 'reject';
         } else {
-          warnings.add('规则「${rule.name}」指定自动选择，但当前没有启用的自动节点，已改走手动选择。');
           match['action'] = 'route';
-          match['outbound'] = proxyTag;
+          match['outbound'] = outbound;
         }
     }
     return match;

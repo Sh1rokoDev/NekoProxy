@@ -14,6 +14,123 @@ import 'package:nekoproxy/runtime/runtime_client.dart';
 import 'package:nekoproxy/state/app_controller.dart';
 
 void main() {
+  testWidgets('规则动作可搜索并固定同名节点，取消时保留原动作', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 820);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final snapshot = AppSnapshot.empty();
+    for (final id in ['甲', '乙']) {
+      snapshot.subscriptions.add(
+        Subscription(
+          id: id,
+          name: '订阅$id',
+          nodes: [
+            ProxyNode(
+              id: id,
+              tag: id,
+              name: '同名节点',
+              outbound: {'type': 'shadowsocks', 'server': '$id.example'},
+            ),
+          ],
+        ),
+      );
+    }
+    final rule = RoutingRule(
+      id: 'pinned',
+      name: '固定出口',
+      kind: RuleKind.domain,
+      value: 'example.test',
+      target: RuleTarget.proxy,
+    );
+    snapshot.rules = [rule];
+    final controller = AppController()
+      ..storage = _Storage()
+      ..snapshot = snapshot;
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppScope(controller: controller, child: const RulesPage()),
+      ),
+    );
+    final action = find.byType(DropdownButton<RuleTarget>);
+    final editor = find.widgetWithText(AppDialog, '编辑规则');
+    final picker = find.widgetWithText(AppDialog, '选择节点');
+
+    Future<void> openEditor() async {
+      await tester.tap(find.byTooltip('编辑规则'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pickNode() async {
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      final menu = tester.widget<DropdownButton<RuleTarget>>(action);
+      expect(menu.items!.map((item) => (item.child as Text).data), [
+        '代理',
+        '直连',
+        '阻断',
+        '指定节点…',
+      ]);
+      await tester.tap(find.text('指定节点…'));
+      await tester.pumpAndSettle();
+    }
+
+    await openEditor();
+    await pickNode();
+    expect(
+      find.descendant(of: picker, matching: find.text('同名节点')),
+      findsNWidgets(2),
+    );
+    await tester.tap(find.descendant(of: picker, matching: find.text('取消')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DropdownButton<RuleTarget>>(action).value,
+      RuleTarget.proxy,
+    );
+
+    await pickNode();
+    await tester.enterText(
+      find.descendant(of: picker, matching: find.byType(TextField)),
+      '订阅乙',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('订阅甲'), findsNothing);
+    await tester.tap(find.descendant(of: picker, matching: find.text('同名节点')));
+    await tester.pumpAndSettle();
+    expect(snapshot.rules.single.target, RuleTarget.proxy);
+    expect(
+      find.descendant(of: editor, matching: find.text('同名节点')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(snapshot.rules.single.nodeId, '乙');
+    expect(find.text('同名节点'), findsOneWidget);
+
+    await openEditor();
+    expect(
+      find.descendant(of: editor, matching: find.text('同名节点')),
+      findsOneWidget,
+    );
+    await controller.deleteSubscription('乙');
+    await controller.deleteSubscription('甲');
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(of: editor, matching: find.text('节点不可用')),
+      findsOneWidget,
+    );
+    expect(find.text('命中此规则时将阻断，请重新选择节点或动作'), findsOneWidget);
+    expect(
+      tester.widget<DropdownButton<RuleTarget>>(action).items!.last.enabled,
+      isFalse,
+    );
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(snapshot.rules.single.nodeId, '乙');
+    expect(find.text('节点不可用'), findsOneWidget);
+  });
+
   testWidgets('包名匹配可搜索并批量选择应用，确认后填入规则草稿', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 820);

@@ -227,7 +227,7 @@ void main() {
           name: '手动分流',
           kind: RuleKind.domain,
           value: 'example.test',
-          target: RuleTarget.manualGroup,
+          target: RuleTarget.proxy,
         ),
       );
       firstNode.favorite = true;
@@ -289,7 +289,7 @@ void main() {
       expect(client.error, contains('原选中节点已从订阅移除'));
     });
 
-    test('自动模式继续运行，历史手动节点被移除时保持自动选点和分组规则', () async {
+    test('自动模式继续运行，历史手动节点被移除时代理规则跟随自动选点', () async {
       client.settings.selectionMode = SelectionMode.auto;
       client.snapshot.rules.add(
         RoutingRule(
@@ -297,7 +297,7 @@ void main() {
           name: '手动分流',
           kind: RuleKind.domain,
           value: 'example.test',
-          target: RuleTarget.manualGroup,
+          target: RuleTarget.proxy,
         ),
       );
       await client.connect();
@@ -311,8 +311,43 @@ void main() {
       expect(client.settings.selectionMode, SelectionMode.auto);
       expect(client.reportedNode?.id, secondNode.id);
       expect(core.selectorMembers, [ConfigCompiler.nodeTag(secondNode)]);
-      expect(core.routeRules.last['outbound'], ConfigCompiler.proxyTag);
+      expect(core.routeRules.last['outbound'], ConfigCompiler.autoTag);
       expect(client.error, isNull);
+    });
+
+    test('指定节点改名后保持绑定，订阅移除该节点后原位阻断', () async {
+      final rule = RoutingRule(
+        id: 'pinned',
+        name: '固定出口',
+        kind: RuleKind.domain,
+        value: 'example.test',
+        target: RuleTarget.node,
+        nodeId: secondNode.id,
+      );
+      client.snapshot.rules.insert(0, rule);
+      await client.connect();
+      final index = core.routeRules.indexWhere(
+        (entry) => entry['outbound'] == ConfigCompiler.nodeTag(secondNode),
+      );
+      expect(index, isNonNegative);
+
+      await refresh('$nodeLink\n${secondLink.split('#').first}#renamed');
+      expect(target.nodes.last.id, secondNode.id);
+      expect(target.nodes.last.name, 'renamed');
+      expect(core.starts, 1);
+      expect(
+        core.routeRules[index]['outbound'],
+        ConfigCompiler.nodeTag(secondNode),
+      );
+
+      await refresh('$nodeLink\n$thirdLink');
+      expect(client.running, isTrue);
+      expect(core.starts, 2);
+      expect(core.routeRules[index], containsPair('domain', ['example.test']));
+      expect(core.routeRules[index], containsPair('action', 'reject'));
+      expect(core.routeRules[index], isNot(contains('outbound')));
+      expect(storage.saved!.rules.first.nodeId, secondNode.id);
+      expect(client.notice, contains('指定的节点不可用'));
     });
 
     test('高级出站覆盖后生成的自动分组路由发生变化时仍重新加载', () async {
@@ -339,7 +374,7 @@ void main() {
           name: '自动分流',
           kind: RuleKind.domain,
           value: 'example.test',
-          target: RuleTarget.autoGroup,
+          target: RuleTarget.proxy,
         ),
       );
       await client.connect();

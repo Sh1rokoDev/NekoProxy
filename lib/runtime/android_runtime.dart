@@ -8,7 +8,7 @@ import 'runtime_client.dart';
 
 /// Bridges to the Android VpnService host. The Kotlin side owns the VPN
 /// lifecycle and passes the TUN descriptor to the same Go sing-box engine.
-class AndroidRuntimeClient implements RuntimeConfigValidator {
+class AndroidRuntimeClient implements RuntimeConfigValidator, RuntimeDnsProbe {
   AndroidRuntimeClient(this.paths);
 
   static const _channel = MethodChannel('nekoproxy/runtime');
@@ -20,6 +20,18 @@ class AndroidRuntimeClient implements RuntimeConfigValidator {
   @override
   Future<void> validateConfig(String config) =>
       _invoke<void>('validateConfig', config);
+
+  @override
+  Future<DnsProbeResult> probeDns(String host, {String url = ''}) async {
+    final data = await _channel
+        .invokeMethod<Map<Object?, Object?>>('probeDns', {
+          'host': host,
+          'url': url,
+        })
+        .timeout(const Duration(seconds: 15));
+    if (data == null) throw const RuntimeException('核心未返回 DNS 测试结果');
+    return DnsProbeResult.fromJson(data);
+  }
 
   Future<T?> _invoke<T>(String method, [Object? arguments]) {
     return _channel.invokeMethod<T>(method, arguments).timeout(_callTimeout);

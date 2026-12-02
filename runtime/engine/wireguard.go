@@ -28,7 +28,9 @@ const wireGuardDNSType = "neko-wireguard-dns"
 func registerWireGuard(ctx context.Context) context.Context {
 	ctx = include.Context(ctx)
 	outbound.Register(service.FromContext[adapter.OutboundRegistry](ctx).(*outbound.Registry), wireGuardRouteType, newWireGuardRoute)
+	outbound.Register(service.FromContext[adapter.OutboundRegistry](ctx).(*outbound.Registry), dnsDialType, newDNSDial)
 	dns.RegisterTransport(service.FromContext[adapter.DNSTransportRegistry](ctx).(*dns.TransportRegistry), wireGuardDNSType, newWireGuardDNS)
+	dns.RegisterTransport(service.FromContext[adapter.DNSTransportRegistry](ctx).(*dns.TransportRegistry), dnsObservedType, newObservedDNS)
 	return ctx
 }
 
@@ -229,15 +231,15 @@ func (t *wireGuardDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.M
 			response, err = t.tcp[i].Exchange(attempt, message)
 		}
 		cancel()
-		if err == nil && (response.Rcode == mdns.RcodeSuccess || response.Rcode == mdns.RcodeNameError) {
-			return response, nil
-		}
 		if err == nil {
-			err = errors.New("WireGuard DNS server returned an error")
+			return response, nil
 		}
 		last = err
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if !dnsTransportFailure(err) {
+			return nil, err
 		}
 	}
 	return nil, last

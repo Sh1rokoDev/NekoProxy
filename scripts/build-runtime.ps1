@@ -15,7 +15,7 @@ $OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPS
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 
 $go = (Get-Command go -ErrorAction SilentlyContinue).Source
-if (-not $go) { throw "Go not found on PATH. Install Go 1.26.9+ and add it to PATH." }
+if (-not $go) { throw "Go not found on PATH. Install Go 1.26.11+ and add it to PATH." }
 if (-not $env:GOPROXY) { $env:GOPROXY = "https://goproxy.cn,direct" }
 
 $tags = "with_gvisor,with_quic,with_wireguard,with_utls"

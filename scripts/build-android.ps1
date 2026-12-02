@@ -56,15 +56,9 @@ if ([string]::IsNullOrWhiteSpace($sdk) -or -not (Test-Path $sdk)) {
 }
 
 $ndkRoot = Join-Path $sdk "ndk"
-$ndk = Join-Path $ndkRoot "28.2.13676358"
+$ndk = Join-Path $ndkRoot "30.0.16248370"
 if (-not (Test-Path $ndk)) {
-    $candidate = Get-ChildItem $ndkRoot -Directory -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending |
-        Select-Object -First 1
-    if ($candidate) { $ndk = $candidate.FullName }
-}
-if (-not (Test-Path $ndk)) {
-    throw "Android NDK not found under $ndkRoot. Install NDK 28.2.13676358."
+    throw "Android NDK not found under $ndkRoot. Install NDK 30.0.16248370."
 }
 
 $jdk = Resolve-Jdk
@@ -73,7 +67,7 @@ if (-not $jdk) {
 }
 
 $go = Resolve-Tool "go"
-if (-not $go) { throw "Go not found on PATH. Install Go 1.26.9+ and add it to PATH." }
+if (-not $go) { throw "Go not found on PATH. Install Go 1.26.11+ and add it to PATH." }
 
 $env:JAVA_HOME = $jdk
 $env:ANDROID_HOME = $sdk

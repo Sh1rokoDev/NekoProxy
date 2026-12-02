@@ -18,6 +18,7 @@
 - 以仓库实际文件为准：`pubspec.yaml`、`analysis_options.yaml`、锁文件、平台工程、现有架构与测试是技术约束的权威来源。
 - 遵守当前仓库的 Flutter/Dart 版本约束、依赖版本、代码组织方式和格式风格；不得自行升级 SDK、重置锁文件或大规模替换基础技术方案。
 - 当前项目如为 **NekoProxy**：产品使用 Flutter / Material 3，面向 Android 与 Windows，集成官方 sing-box 核心。**保持真实 IP 的 DNS 语义，不得擅自加入 FakeIP、Clash/Mihomo 兼容层或替换代理核心。** 如仓库文档与此描述不一致，先核实并说明，不得自行改变产品定位。
+- sing-box 的开发子模块同步到上游最新稳定发布标签，打包脚本在构建时解析上游最新稳定版。两个入口都只使用稳定发布版本。
 - 在修改 Android、Windows、Flutter 与原生桥接代码时，核查两端兼容性；平台差异应集中封装，避免散落在 Widget 和业务流程中。
 
 ## 3. Dart / Flutter 代码风格

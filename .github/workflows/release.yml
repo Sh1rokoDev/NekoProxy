@@ -108,8 +108,7 @@ jobs:
         if: matrix.platform == 'android' && (github.ref_type == 'tag' || steps.gradle-cache.outputs.cache-hit != 'true')
         with:
           distribution: temurin
-          # Android Lint calls List.removeLast(), which was added in JDK 21.
-          java-version: '21'
+          java-version: '25'
 
       - name: Set up Android build tools
         if: matrix.platform == 'android' && (github.ref_type == 'tag' || steps.gradle-cache.outputs.cache-hit != 'true')
@@ -118,7 +117,7 @@ jobs:
           flutter config --jdk-dir="$env:JAVA_HOME"
           if ($LASTEXITCODE -ne 0) { throw 'Flutter JDK setup failed.' }
           $sdkManager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
-          & $sdkManager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          & $sdkManager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370'
           if ($LASTEXITCODE -ne 0) { throw 'Android SDK setup failed.' }
 
       - name: Warm Android Gradle dependencies
@@ -169,7 +168,7 @@ jobs:
             $keytool = Join-Path $env:JAVA_HOME 'bin/keytool.exe'
             & $keytool -exportcert -keystore $env:NEKO_ANDROID_KEYSTORE -alias $env:NEKO_ANDROID_KEY_ALIAS -storepass:env NEKO_ANDROID_STORE_PASSWORD -file $cert
             if ($LASTEXITCODE -ne 0) { throw 'Could not export the release certificate.' }
-            $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/apksigner.bat'
+            $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/37.0.0/apksigner.bat'
             $verification = & $apksigner verify --print-certs $apks[0].FullName
             if ($LASTEXITCODE -ne 0) { throw 'APK signature verification failed.' }
             $signers = @($verification | Select-String '^Signer #[0-9]+ certificate SHA-256 digest: ([0-9a-f]{64})$')

@@ -5,7 +5,7 @@ NekoProxy 以 GPL-3.0-or-later 发布。下列组件随二进制或客户端一�
 ## sing-box
 
 - 项目：https://github.com/SagerNet/sing-box
-- 版本：v1.14.4
+- 版本：开发子模块为 v1.14.7。安装包使用构建时的最新稳定版，实际版本见随包规则清单。
 - 许可：GPL-3.0-or-later
 - 用途：唯一的代理核心，以自有 worker / gomobile 桥接方式集成。
 

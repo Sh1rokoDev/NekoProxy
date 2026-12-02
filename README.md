@@ -59,7 +59,7 @@ WireGuard 节点独立分组，不参与 sing-box 自动选点。开启链式代
 ### 环境要求
 
 - Flutter `3.50.1`
-- Go `1.26.9+`
+- Go `1.26.11+`
 - PowerShell `7`
 
 ```bash
@@ -72,10 +72,10 @@ flutter pub get
 | 目标平台 | 依赖 | 打包命令 |
 | :--- | :--- | :--- |
 | **Windows x64** | 在 Windows 构建。需要 Visual Studio（使用 C++ 的桌面开发工作负载）、Windows SDK、NSIS 3.x，并启用开发者模式 | `pwsh ./scripts/package-windows.ps1` |
-| **Android ARM64** | 在 Windows 构建并启用开发者模式。需要 JDK 21+（`JAVA_HOME`）、Android SDK Platform 36（`ANDROID_HOME`）、Build Tools `36.0.0`、NDK `28.2.13676358` | `pwsh ./scripts/package-android.ps1` |
+| **Android ARM64** | 在 Windows 构建并启用开发者模式。需要 JDK 21+（CI 使用 JDK 25）、Android SDK Platform 37.0、Build Tools `37.0.0`、NDK `30.0.16248370` | `pwsh ./scripts/package-android.ps1` |
 | **Linux x64** | 在 x86_64 Linux 构建，CI 使用 Ubuntu 24.04 LTS。需要 Clang、CMake、Ninja、pkg-config、`libgtk-3-dev`、`libsecret-1-dev`、`libstdc++-12-dev` 和 `dpkg-deb` | `pwsh ./scripts/package-linux.ps1` |
 
-- 打包脚本使用最新稳定版 sing-box 官方 Go 模块构建核心，并同步最新 GeoSite 与 GeoIP。开发用的 sing-box 子模块供本地运行时开发与测试使用。Android 构建会从同一套 Go 依赖编译 `gomobile` 和 `gobind`。
+- 开发用的 sing-box 子模块同步至上游最新稳定标签，供本地开发与测试使用。打包脚本在构建时解析最新稳定版的官方 Go 模块，并同步最新 GeoSite 与 GeoIP。Android 构建会从同一套 Go 依赖编译 `gomobile` 和 `gobind`。
 - 打包产物及 SHA-256 校验文件默认输出至 `dist/`。正式发布应从已提交的干净工作区构建。本地 Android Release 构建默认使用调试签名，正式 APK 由发布工作流签名。[GitHub Actions 发布工作流](.github/workflows/release.yml)
 
 ## 问题反馈

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -73,6 +75,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(find.text('暂无域名分流规则'), findsOneWidget);
+    expect(find.text('查询使用已保存的 DNS 配置。'), findsNothing);
     final query = find.widgetWithText(OutlinedButton, '查询');
     final domain = find.widgetWithText(TextField, '测试域名');
     final scrollView = find.byType(SingleChildScrollView);
@@ -577,6 +580,43 @@ void main() {
     );
     expect(modeControl.selected, ThemePreference.system);
     expect(modeControl.axis, Axis.horizontal);
+    void expectSharedSegmentStyle() {
+      final scheme = Theme.of(tester.element(panel)).colorScheme;
+      expect(Theme.of(tester.element(mode)).colorScheme, scheme);
+      expect(modeControl.cornerRadius, 16);
+      final highlight = find.descendant(
+        of: mode,
+        matching: find.byKey(const ValueKey('segment-highlight')),
+      );
+      expect(
+        (tester
+                    .widget<DecoratedBox>(
+                      find
+                          .descendant(
+                            of: highlight,
+                            matching: find.byType(DecoratedBox),
+                          )
+                          .first,
+                    )
+                    .decoration
+                as BoxDecoration)
+            .color,
+        scheme.secondaryContainer,
+      );
+      expect(
+        _contrastRatio(scheme.onSecondaryContainer, scheme.secondaryContainer),
+        greaterThanOrEqualTo(4.5),
+      );
+    }
+
+    expectSharedSegmentStyle();
+    final holding = await tester.startGesture(
+      tester.getCenter(find.text('跟随系统')),
+    );
+    await tester.pumpAndSettle();
+    expectSharedSegmentStyle();
+    await holding.cancel();
+    await tester.pumpAndSettle();
     for (final icon in [
       Icons.monitor_outlined,
       Icons.light_mode_outlined,
@@ -601,6 +641,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(storage.saved?.settings.theme, ThemePreference.dark);
     expect(Theme.of(tester.element(panel)).brightness, Brightness.dark);
+    expectSharedSegmentStyle();
 
     await tester.tap(find.bySemanticsLabel('蓝'));
     await tester.pumpAndSettle();
@@ -760,4 +801,12 @@ class _MemoryStorage extends AppStorage {
     writes++;
     saved = AppSnapshot.fromJson(snapshot.toJson());
   }
+}
+
+double _contrastRatio(Color foreground, Color background) {
+  final foregroundLuminance = foreground.computeLuminance();
+  final backgroundLuminance = background.computeLuminance();
+  final lighter = math.max(foregroundLuminance, backgroundLuminance);
+  final darker = math.min(foregroundLuminance, backgroundLuminance);
+  return (lighter + 0.05) / (darker + 0.05);
 }

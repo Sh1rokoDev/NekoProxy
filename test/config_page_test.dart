@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nekoproxy/app/app_scope.dart';
+import 'package:nekoproxy/app/theme.dart';
 import 'package:nekoproxy/app/widgets.dart';
 import 'package:nekoproxy/data/app_storage.dart';
 import 'package:nekoproxy/domain/config_compiler.dart';
@@ -13,6 +14,30 @@ import 'package:nekoproxy/features/tools/config_page.dart';
 import 'package:nekoproxy/state/app_controller.dart';
 
 void main() {
+  testWidgets('高级配置内容直接承接标题栏留白，不重复增加顶部间距', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1230, 835));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final controller = AppController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(Brightness.light, Colors.teal),
+        home: AppScope(controller: controller, child: const ConfigPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final format = find.ancestor(
+      of: find.text('格式化'),
+      matching: find.byType(OutlinedButton),
+    );
+    expect(
+      tester.getRect(format).top,
+      closeTo(tester.getRect(find.byType(AppBar)).bottom, 0.01),
+    );
+  });
+
   test('旧配置按原有启用状态恢复，保存失败时恢复原模式和文本', () async {
     final prior = AppSnapshot.empty()
       ..advancedJson = {

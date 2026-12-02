@@ -215,7 +215,6 @@ class _ThemeDialogState extends State<ThemeDialog> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final theme = Theme.of(context);
-        final colors = theme.colorScheme;
         final fontSize = theme.textTheme.labelMedium?.fontSize ?? 12;
         final textSize = MediaQuery.textScalerOf(context).scale(fontSize);
         final width = constraints.maxWidth;
@@ -225,25 +224,15 @@ class _ThemeDialogState extends State<ThemeDialog> {
         final horizontal =
             width >=
             (textSize * 4 + iconAndPaddingWidth) * _modeOptions.length + 8;
-        return Theme(
-          data: theme.copyWith(
-            colorScheme: colors.copyWith(
-              surfaceContainerHigh: colors.surfaceContainer,
-              secondaryContainer: colors.surfaceContainerLow,
-              onSecondaryContainer: colors.primary,
-            ),
-          ),
-          child: SlidingSegmentedControl<ThemePreference>(
-            width: width,
-            height: horizontal
-                ? segmentHeight
-                : segmentHeight * _modeOptions.length + 8,
-            axis: horizontal ? Axis.horizontal : Axis.vertical,
-            cornerRadius: 10,
-            segments: _modeOptions,
-            selected: selected,
-            onChanged: _saving ? null : (mode) => _save(theme: mode),
-          ),
+        return SlidingSegmentedControl<ThemePreference>(
+          width: width,
+          height: horizontal
+              ? segmentHeight
+              : segmentHeight * _modeOptions.length + 8,
+          axis: horizontal ? Axis.horizontal : Axis.vertical,
+          segments: _modeOptions,
+          selected: selected,
+          onChanged: _saving ? null : (mode) => _save(theme: mode),
         );
       },
     );

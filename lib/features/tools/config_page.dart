@@ -92,7 +92,7 @@ class _ConfigPageState extends State<ConfigPage> {
         builder: (context) => Padding(
           padding: EdgeInsets.fromLTRB(
             24,
-            16,
+            0,
             24,
             8 + MediaQuery.paddingOf(context).bottom,
           ),

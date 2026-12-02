@@ -327,6 +327,11 @@ class _DnsPageState extends State<DnsPage> {
     final query = controller.canTestDns && !_testing && !_saving
         ? () => _test(controller)
         : null;
+    final hint = controller.running
+        ? '查询使用当前连接的 DNS 配置。'
+        : controller.snapshot.useCustomConfig
+        ? '连接完整自定义配置后可查询 DNS。'
+        : null;
     return SectionCard(
       title: '测试 DNS',
       icon: Icons.network_check_rounded,
@@ -361,14 +366,7 @@ class _DnsPageState extends State<DnsPage> {
                 const SizedBox(height: 12),
                 button,
               ],
-              const SizedBox(height: 12),
-              Text(
-                controller.running
-                    ? '查询使用当前连接的 DNS 配置。'
-                    : controller.snapshot.useCustomConfig
-                    ? '连接完整自定义配置后可查询 DNS。'
-                    : '查询使用已保存的 DNS 配置。',
-              ),
+              if (hint != null) ...[const SizedBox(height: 12), Text(hint)],
               if (_testResult case final result?
                   when result.fields.isNotEmpty || result.error != null) ...[
                 const SizedBox(height: 16),

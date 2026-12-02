@@ -372,6 +372,34 @@ void main() {
     expect(core.testStops, 2);
     expect(controller.canTestDns, isTrue);
   });
+
+  test('规则集更新期间保存 DNS 会等待更新完成', () async {
+    final storage = _MemoryStorage();
+    final core = _FakeCore();
+    final ruleSets = _HeldRuleSetManager(storage.paths);
+    final controller = _ConfigApplyController()
+      ..paths = storage.paths
+      ..storage = storage
+      ..runtime = core
+      ..ruleSets = ruleSets;
+    addTearDown(controller.dispose);
+
+    final updating = controller.updateRuleSets();
+    await ruleSets.started.future;
+    expect(controller.updatingRuleSets, isTrue);
+
+    final saving = controller.updateDns(
+      (dns) => dns..proxyServer = '192.0.2.55',
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(storage.savedDns, isNull);
+
+    ruleSets.release.complete();
+    await Future.wait([updating, saving]);
+    expect(controller.updatingRuleSets, isFalse);
+    expect(controller.settings.dnsOrDefault.proxyServer, '192.0.2.55');
+    expect(storage.savedDns?.proxyServer, '192.0.2.55');
+  });
 }
 
 String _mixedConfig(int port, {String? username}) => jsonEncode({
@@ -464,6 +492,26 @@ class _FakeCore extends Fake
   Future<void> shutdown() async {
     port = null;
   }
+}
+
+class _HeldRuleSetManager extends RuleSetManager {
+  _HeldRuleSetManager(AppPaths paths)
+    : super(paths: paths, clientFactory: HttpClient.new);
+
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<RuleSetUpdateResult> update() async {
+    started.complete();
+    await release.future;
+    return RuleSetUpdateResult(updated: false, status: _RuleSetStatus());
+  }
+}
+
+class _RuleSetStatus extends Fake implements RuleSetStatus {
+  @override
+  String get sourceLabel => '内置规则';
 }
 
 class _FakeProxy implements SystemProxy {

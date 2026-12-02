@@ -466,26 +466,29 @@ class _ServiceRow extends StatelessWidget {
               ],
             ),
           ),
-          SizedBox.square(
-            dimension: _serviceRefreshSize,
-            child: IconButton(
-              tooltip: '重新检测',
-              visualDensity: VisualDensity.compact,
-              onPressed: busy || checking ? null : onCheck,
-              icon: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 180),
-                child: checking
-                    ? const SizedBox(
-                        key: ValueKey('row-checking'),
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(
-                        Icons.refresh_rounded,
-                        key: ValueKey('row-refresh'),
-                        size: 19,
-                      ),
+          Semantics(
+            container: true,
+            child: SizedBox.square(
+              dimension: _serviceRefreshSize,
+              child: IconButton(
+                tooltip: '重新检测',
+                visualDensity: VisualDensity.compact,
+                onPressed: busy || checking ? null : onCheck,
+                icon: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  child: checking
+                      ? const SizedBox(
+                          key: ValueKey('row-checking'),
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(
+                          Icons.refresh_rounded,
+                          key: ValueKey('row-refresh'),
+                          size: 19,
+                        ),
+                ),
               ),
             ),
           ),

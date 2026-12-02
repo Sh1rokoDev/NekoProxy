@@ -3,6 +3,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/header_fade.dart';
+import '../../app/widgets.dart' show SemanticsTooltipAnchor;
 import '../../services/app_update_service.dart' show repository;
 import 'app_update_card.dart';
 
@@ -259,8 +260,8 @@ class _ProjectLinks extends StatelessWidget {
             ),
           ],
           const Divider(),
-          Tooltip(
-            message: '查看开源许可证',
+          SemanticsTooltipAnchor(
+            tooltip: '查看开源许可证',
             child: ListTile(
               title: const Text('GPL-3.0-or-later'),
               leading: const Icon(Icons.description_outlined, size: 18),

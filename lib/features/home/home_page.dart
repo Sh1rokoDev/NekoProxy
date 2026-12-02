@@ -312,7 +312,7 @@ class _NetworkTakeoverActions extends StatelessWidget {
     );
     final items = <Widget>[
       if (controller.tunManagedByConfig)
-        Tooltip(message: '由配置中的入站设置控制', child: tunSwitch)
+        SemanticsTooltipAnchor(tooltip: '由配置中的入站设置控制', child: tunSwitch)
       else
         tunSwitch,
       if (controller.supportsSystemProxy)

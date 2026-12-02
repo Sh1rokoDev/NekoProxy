@@ -457,18 +457,23 @@ class _RulesPageState extends State<RulesPage> {
                                   ),
                                 ),
                               ],
-                              IconButton(
-                                onPressed: drafts.length <= 2
-                                    ? null
-                                    : () => setDialogState(() {
-                                        final removed = drafts.removeAt(index);
-                                        retired.add(removed.value);
-                                      }),
-                                tooltip: '移除条件',
-                                visualDensity: VisualDensity.compact,
-                                iconSize: 19,
-                                icon: const Icon(
-                                  Icons.remove_circle_outline_rounded,
+                              Semantics(
+                                container: true,
+                                child: IconButton(
+                                  onPressed: drafts.length <= 2
+                                      ? null
+                                      : () => setDialogState(() {
+                                          final removed = drafts.removeAt(
+                                            index,
+                                          );
+                                          retired.add(removed.value);
+                                        }),
+                                  tooltip: '移除条件',
+                                  visualDensity: VisualDensity.compact,
+                                  iconSize: 19,
+                                  icon: const Icon(
+                                    Icons.remove_circle_outline_rounded,
+                                  ),
                                 ),
                               ),
                             ],
@@ -1110,6 +1115,7 @@ class _EditableRuleRow extends StatelessWidget {
     };
     final actionStyle = _ruleDetailStyle(theme)
         ?.copyWith(fontWeight: FontWeight.w500, color: actionForeground);
+    final titleColor = active ? null : scheme.onSurfaceVariant;
     return Material(
       color: scheme.surfaceContainerLow,
       child: Column(
@@ -1120,14 +1126,14 @@ class _EditableRuleRow extends StatelessWidget {
               index: index,
               child: const MouseRegion(
                 cursor: SystemMouseCursors.grab,
-                child: Tooltip(
-                  message: '拖动调整顺序',
+                child: SemanticsTooltipAnchor(
+                  tooltip: '拖动调整顺序',
                   child: Icon(Icons.drag_indicator_rounded),
                 ),
               ),
             ),
             title: rule.name,
-            titleColor: active ? null : scheme.onSurfaceVariant,
+            titleColor: titleColor,
             titleDecoration: active ? null : TextDecoration.lineThrough,
             description: _rulePreview(rule),
             controls: [
@@ -1136,46 +1142,55 @@ class _EditableRuleRow extends StatelessWidget {
                   color: actionBackground,
                   shape: const StadiumBorder(),
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: compact ? 72 : 144),
-                    child: Text(
-                      _ruleActionLabel(
-                        rule.target,
-                        nodeName: nodeName,
-                        selected: true,
+                child: Semantics(
+                  container: true,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 4,
+                    ),
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: compact ? 72 : 144),
+                      child: Text(
+                        _ruleActionLabel(
+                          rule.target,
+                          nodeName: nodeName,
+                          selected: true,
+                        ),
+                        style: actionStyle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      style: actionStyle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: '编辑规则',
-                onPressed: onEdit,
-                color: scheme.onSurfaceVariant,
-                icon: const Icon(Icons.edit_outlined, size: 18),
+              Semantics(
+                container: true,
+                child: IconButton(
+                  tooltip: '编辑规则',
+                  onPressed: onEdit,
+                  color: scheme.onSurfaceVariant,
+                  icon: const Icon(Icons.edit_outlined, size: 18),
+                ),
               ),
-              SizedBox(
-                width: 64,
-                child: Center(
-                  child: Semantics(
-                    label: '启用 ${rule.name}',
-                    child: Switch(
-                      value: rule.enabled,
-                      onChanged: onToggle,
-                      activeTrackColor: rulesActive
-                          ? null
-                          : scheme.surfaceContainerHighest,
-                      activeThumbColor: rulesActive
-                          ? null
-                          : scheme.onSurfaceVariant,
+              Semantics(
+                container: true,
+                child: SizedBox(
+                  width: 64,
+                  child: Center(
+                    child: Semantics(
+                      label: '启用 ${rule.name}',
+                      child: Switch(
+                        value: rule.enabled,
+                        onChanged: onToggle,
+                        activeTrackColor: rulesActive
+                            ? null
+                            : scheme.surfaceContainerHighest,
+                        activeThumbColor: rulesActive
+                            ? null
+                            : scheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
                 ),

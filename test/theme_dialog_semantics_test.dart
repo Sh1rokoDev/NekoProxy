@@ -1,8 +1,10 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nekoproxy/app/app.dart';
+import 'package:nekoproxy/app/widgets.dart';
 import 'package:nekoproxy/state/app_controller.dart';
 
 void main() {
@@ -35,6 +37,68 @@ void main() {
           .getSemanticsData();
       expect(slider.value, '100%');
       expect(slider.hasAction(ui.SemanticsAction.decrease), isTrue);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  testWidgets('列表行内相邻提示不会丢失无障碍遍历父级', (tester) async {
+    final handle = tester.ensureSemantics();
+    binding.tree.clear();
+    binding.unreachableNodes.clear();
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ListView(
+            children: [
+              Row(
+                children: [
+                  SemanticsTooltipAnchor(
+                    tooltip: '第一条提示',
+                    child: IconButton(
+                      onPressed: () {},
+                      icon: const Icon(Icons.info_outline_rounded),
+                    ),
+                  ),
+                  SemanticsTooltipAnchor(
+                    tooltip: '第二条提示',
+                    child: IconButton(
+                      onPressed: () {},
+                      icon: const Icon(Icons.help_outline_rounded),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final traversalParents = <Object>{};
+      void collectTraversalParents(SemanticsNode node) {
+        if (node.traversalParentIdentifier case final Object identifier?) {
+          traversalParents.add(identifier);
+        }
+        node.visitChildren((child) {
+          collectTraversalParents(child);
+          return true;
+        });
+      }
+
+      collectTraversalParents(
+        tester
+            .binding
+            .renderViews
+            .single
+            .owner!
+            .semanticsOwner!
+            .rootSemanticsNode!,
+      );
+      expect(binding.unreachableNodes, isEmpty);
+      expect(traversalParents, hasLength(2));
+      expect(find.byTooltip('第一条提示'), findsOneWidget);
+      expect(find.byTooltip('第二条提示'), findsOneWidget);
     } finally {
       handle.dispose();
     }

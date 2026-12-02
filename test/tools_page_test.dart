@@ -538,6 +538,132 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('DNS 非规则模式灰化规则开关，命中规则的测试结果显示提示', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1000);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const rule = DnsRule(
+      match: DnsMatch.domainSuffix,
+      value: 'rule-mode.example',
+      target: DnsTarget.direct,
+    );
+    final storage = _MemoryStorage(AppPaths.forDirectory('.'));
+    final controller = _DnsController()
+      ..storage = storage
+      ..matchedRule = 1;
+    controller.settings
+      ..splitMode = SplitMode.direct
+      ..dnsOrDefault.rules = [rule];
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: MaterialApp(
+          theme: buildAppTheme(Brightness.light, Colors.teal),
+          darkTheme: buildAppTheme(Brightness.dark, Colors.teal),
+          home: const DnsPage(),
+        ),
+      ),
+    );
+
+    final ruleRow = find.widgetWithText(ListTile, rule.value);
+    final toggle = find.descendant(of: ruleRow, matching: find.byType(Switch));
+    final scheme = Theme.of(tester.element(ruleRow)).colorScheme;
+    expect(find.text('DNS分流规则'), findsOneWidget);
+    expect(find.text('规则模式下开启 DNS 分流时生效。'), findsNothing);
+    expect(find.text('未启用规则模式，DNS分流规则不生效'), findsNothing);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
+    expect(
+      tester.widget<Switch>(toggle).activeThumbColor,
+      scheme.onSurfaceVariant,
+    );
+    expect(
+      tester.widget<Switch>(toggle).activeTrackColor,
+      scheme.surfaceContainerHighest,
+    );
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    expect(controller.settings.dnsOrDefault.rules.single.enabled, isTrue);
+    expect(storage.writes, 0);
+
+    await tester.enterText(find.widgetWithText(TextField, '测试域名'), rule.value);
+    controller.settings.dnsOrDefault.dnsRouting = false;
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    final query = find.widgetWithText(OutlinedButton, '查询');
+    await tester.ensureVisible(query);
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+    final warning = find.text('未启用规则模式，DNS分流规则不生效');
+    expect(warning, findsNothing);
+
+    controller.settings.dnsOrDefault.dnsRouting = true;
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+    expect(warning, findsOneWidget);
+    expect(find.text('命中规则'), findsOneWidget);
+
+    controller.settings.splitMode = SplitMode.rule;
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).activeThumbColor, isNull);
+    expect(tester.widget<Switch>(toggle).activeTrackColor, isNull);
+
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    expect(find.text('命中规则'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('DNS 非规则模式未返回规则索引时仍提示本应命中的规则', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1000);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const rule = DnsRule(
+      match: DnsMatch.domainSuffix,
+      value: 'cc.cd',
+      target: DnsTarget.proxy,
+    );
+    final controller = _DnsController()
+      ..storage = _MemoryStorage(AppPaths.forDirectory('.'))
+      ..matchedRule = null;
+    controller.settings
+      ..splitMode = SplitMode.direct
+      ..dnsOrDefault.rules = [rule];
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: MaterialApp(home: const DnsPage()),
+      ),
+    );
+
+    await tester.enterText(find.widgetWithText(TextField, '测试域名'), 'cc.cd');
+    final query = find.widgetWithText(OutlinedButton, '查询');
+    await tester.ensureVisible(query);
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+
+    expect(find.text('命中规则'), findsNothing);
+    expect(find.text('未启用规则模式，DNS分流规则不生效'), findsOneWidget);
+
+    controller.settings.splitMode = SplitMode.rule;
+    controller.notifyListeners();
+    await tester.pumpAndSettle();
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+    expect(find.text('未启用规则模式，DNS分流规则不生效'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   test('旧设置和无效的界面缩放使用默认值，合法档位可以往返保存', () {
     expect(AppSettings.fromJson({}).uiScalePercent, 100);
     for (final value in [0, 126, 101, '115']) {

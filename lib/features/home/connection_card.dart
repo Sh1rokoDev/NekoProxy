@@ -311,9 +311,9 @@ class _NodeDetails extends StatelessWidget {
                 children: [
                   Text('来源', style: labelStyle),
                   Flexible(
-                    child: Tooltip(
+                    child: SemanticsTooltipAnchor(
                       key: const ValueKey('connection-source'),
-                      message: source,
+                      tooltip: source,
                       child: Text(
                         source,
                         maxLines: 1,
@@ -575,8 +575,8 @@ class _ConnectionRefreshButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final refreshing = controller.refreshingConnectionInfo;
-    return Tooltip(
-      message: '刷新出口、运营商和节点延迟',
+    return SemanticsTooltipAnchor(
+      tooltip: '刷新出口、运营商和节点延迟',
       child: FilledButton.tonalIcon(
         onPressed: controller.busy || refreshing
             ? null
@@ -661,8 +661,8 @@ class _ConnectionInfoStrip extends StatelessWidget {
           label: '节点延迟',
           value: switch ((latency, latencyError)) {
             (final int delay, _) => _LatencyValue(latency: delay),
-            (_, final String error) => Tooltip(
-              message: error,
+            (_, final String error) => SemanticsTooltipAnchor(
+              tooltip: error,
               child: const Text('测速失败'),
             ),
             _ => const Text('未知'),

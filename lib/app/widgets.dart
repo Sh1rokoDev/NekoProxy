@@ -48,6 +48,35 @@ class RegionBadge extends StatelessWidget {
   }
 }
 
+/// Keeps an adjacent [Tooltip]'s overlay semantics separate from its sibling.
+///
+/// Flutter 3.50.x merges sibling traversal parents in a [ListView] row and
+/// drops one anchor, which makes Windows reject the incremental AXTree update.
+class SemanticsTooltipAnchor extends StatelessWidget {
+  const SemanticsTooltipAnchor({
+    super.key,
+    required this.tooltip,
+    required this.child,
+    this.excludeFromSemantics,
+  });
+
+  final String tooltip;
+  final Widget child;
+  final bool? excludeFromSemantics;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      child: Tooltip(
+        message: tooltip,
+        excludeFromSemantics: excludeFromSemantics,
+        child: child,
+      ),
+    );
+  }
+}
+
 class PageFrame extends StatelessWidget {
   const PageFrame({
     super.key,

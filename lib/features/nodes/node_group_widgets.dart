@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 
-import '../../app/widgets.dart' show formatLatency;
+import '../../app/widgets.dart' show SemanticsTooltipAnchor, formatLatency;
 
 class NodeGroupSurface extends StatefulWidget {
   const NodeGroupSurface({
@@ -524,8 +524,8 @@ class _ReorderableNodeGroupState extends State<ReorderableNodeGroup>
             move(count - 1),
       },
     };
-    final handle = Tooltip(
-      message: widget.tooltip,
+    final handle = SemanticsTooltipAnchor(
+      tooltip: widget.tooltip,
       child: MouseRegion(
         cursor: widget.enabled ? SystemMouseCursors.grab : MouseCursor.defer,
         child: SizedBox(
@@ -731,11 +731,14 @@ class NodeGroupActionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      style: nodeGroupActionStyle(scheme, background: false, size: 32),
-      icon: child,
+    return Semantics(
+      container: true,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        style: nodeGroupActionStyle(scheme, background: false, size: 32),
+        icon: child,
+      ),
     );
   }
 }
@@ -752,11 +755,7 @@ class NodeStatusTooltip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Keep adjacent tooltip overlays from sharing a semantics traversal parent.
-    return Semantics(
-      container: true,
-      child: Tooltip(message: message, child: child),
-    );
+    return SemanticsTooltipAnchor(tooltip: message, child: child);
   }
 }
 

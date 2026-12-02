@@ -388,42 +388,45 @@ class _WireGuardGroupCardState extends State<WireGuardGroupCard> {
                       : const Icon(Icons.speed_rounded, size: 18),
                 ),
                 const SizedBox(width: 2),
-                PopupMenuButton<_GroupAction>(
-                  tooltip: 'WireGuard 分组操作',
-                  enabled: enabled,
-                  iconSize: 18,
-                  padding: EdgeInsets.zero,
-                  menuPadding: const EdgeInsets.symmetric(vertical: 6),
-                  style: nodeGroupActionStyle(
-                    scheme,
-                    background: false,
-                    size: 32,
-                  ),
-                  icon: Icon(
-                    Icons.more_vert_rounded,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                  onSelected: _groupAction,
-                  itemBuilder: (_) => [
-                    nodeMenuItem(
-                      value: _GroupAction.rename,
-                      icon: Icons.edit_outlined,
-                      label: '重命名分组',
+                Semantics(
+                  container: true,
+                  child: PopupMenuButton<_GroupAction>(
+                    tooltip: 'WireGuard 分组操作',
+                    enabled: enabled,
+                    iconSize: 18,
+                    padding: EdgeInsets.zero,
+                    menuPadding: const EdgeInsets.symmetric(vertical: 6),
+                    style: nodeGroupActionStyle(
+                      scheme,
+                      background: false,
+                      size: 32,
                     ),
-                    if (hasProfiles)
+                    icon: Icon(
+                      Icons.more_vert_rounded,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    onSelected: _groupAction,
+                    itemBuilder: (_) => [
                       nodeMenuItem(
-                        value: _GroupAction.add,
-                        icon: Icons.add_rounded,
-                        label: '添加 WireGuard 节点',
+                        value: _GroupAction.rename,
+                        icon: Icons.edit_outlined,
+                        label: '重命名分组',
                       ),
-                    const PopupMenuDivider(height: 9),
-                    nodeMenuItem(
-                      value: _GroupAction.delete,
-                      icon: Icons.delete_outline_rounded,
-                      label: '删除分组',
-                      color: scheme.error,
-                    ),
-                  ],
+                      if (hasProfiles)
+                        nodeMenuItem(
+                          value: _GroupAction.add,
+                          icon: Icons.add_rounded,
+                          label: '添加 WireGuard 节点',
+                        ),
+                      const PopupMenuDivider(height: 9),
+                      nodeMenuItem(
+                        value: _GroupAction.delete,
+                        icon: Icons.delete_outline_rounded,
+                        label: '删除分组',
+                        color: scheme.error,
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -491,48 +494,52 @@ class _WireGuardGroupCardState extends State<WireGuardGroupCard> {
               testing: testing,
             ),
             const Spacer(),
-            SizedBox(
-              width: 24,
-              height: 24,
-              child: PopupMenuButton<_ProfileAction>(
-                tooltip: '配置操作：${profile.name}',
-                enabled: enabled,
-                padding: EdgeInsets.zero,
-                iconSize: 17,
-                onSelected: (action) => _profileAction(profile, action),
-                itemBuilder: (context) => [
-                  nodeMenuItem(
-                    value: _ProfileAction.test,
-                    icon: Icons.speed_rounded,
-                    label: controller.running && !current
-                        ? '断开连接后可测速'
-                        : '测试节点延迟',
-                    enabled:
-                        !testing && controller.canTestWireGuardProfile(profile),
-                  ),
-                  nodeMenuItem(
-                    value: _ProfileAction.editFields,
-                    icon: Icons.edit_outlined,
-                    label: '编辑节点',
-                  ),
-                  nodeMenuItem(
-                    value: _ProfileAction.editSource,
-                    icon: Icons.code_rounded,
-                    label: '编辑 .conf',
-                  ),
-                  nodeMenuItem(
-                    value: _ProfileAction.exportFile,
-                    icon: Icons.file_download_outlined,
-                    label: '导出 .conf',
-                  ),
-                  const PopupMenuDivider(height: 9),
-                  nodeMenuItem(
-                    value: _ProfileAction.delete,
-                    icon: Icons.delete_outline_rounded,
-                    label: '删除节点',
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                ],
+            Semantics(
+              container: true,
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: PopupMenuButton<_ProfileAction>(
+                  tooltip: '配置操作：${profile.name}',
+                  enabled: enabled,
+                  padding: EdgeInsets.zero,
+                  iconSize: 17,
+                  onSelected: (action) => _profileAction(profile, action),
+                  itemBuilder: (context) => [
+                    nodeMenuItem(
+                      value: _ProfileAction.test,
+                      icon: Icons.speed_rounded,
+                      label: controller.running && !current
+                          ? '断开连接后可测速'
+                          : '测试节点延迟',
+                      enabled:
+                          !testing &&
+                          controller.canTestWireGuardProfile(profile),
+                    ),
+                    nodeMenuItem(
+                      value: _ProfileAction.editFields,
+                      icon: Icons.edit_outlined,
+                      label: '编辑节点',
+                    ),
+                    nodeMenuItem(
+                      value: _ProfileAction.editSource,
+                      icon: Icons.code_rounded,
+                      label: '编辑 .conf',
+                    ),
+                    nodeMenuItem(
+                      value: _ProfileAction.exportFile,
+                      icon: Icons.file_download_outlined,
+                      label: '导出 .conf',
+                    ),
+                    const PopupMenuDivider(height: 9),
+                    nodeMenuItem(
+                      value: _ProfileAction.delete,
+                      icon: Icons.delete_outline_rounded,
+                      label: '删除节点',
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

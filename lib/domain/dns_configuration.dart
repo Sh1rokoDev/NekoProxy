@@ -128,6 +128,29 @@ String dnsPinnedAddress(String value) {
   };
 }
 
+/// Finds the first enabled rule that would match [host] under rule mode.
+///
+/// The runtime omits DNS rules outside rule mode, so the page needs this local
+/// prediction to explain that a saved rule is currently inactive.
+int? dnsRuleIndexForHost(List<DnsRule> rules, String host) {
+  final domain = dnsDomain(host);
+  for (final (index, rule) in rules.indexed) {
+    if (!rule.enabled || !_dnsRuleMatches(rule, domain)) continue;
+    return index + 1;
+  }
+  return null;
+}
+
+bool _dnsRuleMatches(DnsRule rule, String host) {
+  final value = rule.value.trim().toLowerCase();
+  return switch (rule.match) {
+    DnsMatch.domain => host == value,
+    DnsMatch.domainSuffix => host == value || host.endsWith('.$value'),
+    DnsMatch.domainKeyword => host.contains(value),
+    DnsMatch.domainRegex => RegExp(rule.value).hasMatch(host),
+  };
+}
+
 void validateDnsEdit(DnsSettings settings, DnsSettings previous) {
   void verifyBackup(String value, {bool bootstrap = false}) {
     if (value.isEmpty) return;

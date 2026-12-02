@@ -1526,8 +1526,8 @@ class _GroupCard extends StatelessWidget {
           subtitle: '$typeLabel · $countLabel',
           titleTrailing: subscription?.lastError == null
               ? null
-              : Tooltip(
-                  message: subscription!.lastError!,
+              : SemanticsTooltipAnchor(
+                  tooltip: subscription!.lastError!,
                   child: Icon(
                     Icons.error_outline_rounded,
                     size: 16,
@@ -1570,100 +1570,103 @@ class _GroupCard extends StatelessWidget {
                 onSort != null ||
                 onToggleGroupAuto != null) ...[
               const SizedBox(width: 2),
-              PopupMenuButton<String>(
-                tooltip: '分组设置',
-                iconSize: 18,
-                padding: EdgeInsets.zero,
-                menuPadding: const EdgeInsets.symmetric(vertical: 6),
-                style: actionStyle,
-                icon: updating
-                    ? const SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        Icons.more_vert_rounded,
-                        size: 18,
-                        color: scheme.onSurfaceVariant,
+              Semantics(
+                container: true,
+                child: PopupMenuButton<String>(
+                  tooltip: '分组设置',
+                  iconSize: 18,
+                  padding: EdgeInsets.zero,
+                  menuPadding: const EdgeInsets.symmetric(vertical: 6),
+                  style: actionStyle,
+                  icon: updating
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : Icon(
+                          Icons.more_vert_rounded,
+                          size: 18,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'update':
+                        onUpdate?.call();
+                      case 'edit':
+                        onEditGroup?.call();
+                      case 'addNode':
+                        onAddNode?.call();
+                      case 'filter':
+                        onFilter?.call();
+                      case 'sort':
+                        onSort?.call();
+                      case 'groupAuto':
+                        onToggleGroupAuto?.call();
+                      case 'delete':
+                        onDeleteGroup?.call();
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    if (onUpdate != null)
+                      nodeMenuItem(
+                        value: 'update',
+                        icon: Icons.refresh_rounded,
+                        label: updating ? '正在更新…' : '更新订阅',
+                        enabled: !updating,
                       ),
-                onSelected: (value) {
-                  switch (value) {
-                    case 'update':
-                      onUpdate?.call();
-                    case 'edit':
-                      onEditGroup?.call();
-                    case 'addNode':
-                      onAddNode?.call();
-                    case 'filter':
-                      onFilter?.call();
-                    case 'sort':
-                      onSort?.call();
-                    case 'groupAuto':
-                      onToggleGroupAuto?.call();
-                    case 'delete':
-                      onDeleteGroup?.call();
-                  }
-                },
-                itemBuilder: (context) => [
-                  if (onUpdate != null)
-                    nodeMenuItem(
-                      value: 'update',
-                      icon: Icons.refresh_rounded,
-                      label: updating ? '正在更新…' : '更新订阅',
-                      enabled: !updating,
-                    ),
-                  if (onEditGroup != null)
-                    nodeMenuItem(
-                      value: 'edit',
-                      icon: Icons.edit_outlined,
-                      label: isUrlSubscription ? '编辑订阅' : '重命名分组',
-                    ),
-                  if (onAddNode != null)
-                    nodeMenuItem(
-                      value: 'addNode',
-                      icon: Icons.add_rounded,
-                      label: '添加节点',
-                    ),
-                  if (onFilter != null)
-                    nodeMenuItem(
-                      value: 'filter',
-                      icon: Icons.filter_alt_outlined,
-                      label: '节点过滤',
-                      trailing: filterActive
-                          ? '${group.filteredCount}/${group.totalCount}'
-                          : null,
-                    ),
-                  if (onSort != null)
-                    nodeMenuItem(
-                      value: 'sort',
-                      icon: Icons.sort_rounded,
-                      label: '节点排序',
-                      trailing: sortActive
-                          ? _sortLabel(
-                              subscription.sortMode,
-                              subscription.sortDescending,
-                            )
-                          : null,
-                    ),
-                  if (onToggleGroupAuto != null)
-                    nodeMenuItem(
-                      value: 'groupAuto',
-                      icon: subscription!.autoEnabled
-                          ? Icons.playlist_remove_rounded
-                          : Icons.playlist_add_check_rounded,
-                      label: subscription.autoEnabled ? '移出自动候选' : '加入自动候选',
-                    ),
-                  if (onDeleteGroup != null) ...[
-                    const PopupMenuDivider(height: 9),
-                    nodeMenuItem(
-                      value: 'delete',
-                      icon: Icons.delete_outline_rounded,
-                      label: isUrlSubscription ? '删除订阅' : '删除分组',
-                      color: scheme.error,
-                    ),
+                    if (onEditGroup != null)
+                      nodeMenuItem(
+                        value: 'edit',
+                        icon: Icons.edit_outlined,
+                        label: isUrlSubscription ? '编辑订阅' : '重命名分组',
+                      ),
+                    if (onAddNode != null)
+                      nodeMenuItem(
+                        value: 'addNode',
+                        icon: Icons.add_rounded,
+                        label: '添加节点',
+                      ),
+                    if (onFilter != null)
+                      nodeMenuItem(
+                        value: 'filter',
+                        icon: Icons.filter_alt_outlined,
+                        label: '节点过滤',
+                        trailing: filterActive
+                            ? '${group.filteredCount}/${group.totalCount}'
+                            : null,
+                      ),
+                    if (onSort != null)
+                      nodeMenuItem(
+                        value: 'sort',
+                        icon: Icons.sort_rounded,
+                        label: '节点排序',
+                        trailing: sortActive
+                            ? _sortLabel(
+                                subscription.sortMode,
+                                subscription.sortDescending,
+                              )
+                            : null,
+                      ),
+                    if (onToggleGroupAuto != null)
+                      nodeMenuItem(
+                        value: 'groupAuto',
+                        icon: subscription!.autoEnabled
+                            ? Icons.playlist_remove_rounded
+                            : Icons.playlist_add_check_rounded,
+                        label: subscription.autoEnabled ? '移出自动候选' : '加入自动候选',
+                      ),
+                    if (onDeleteGroup != null) ...[
+                      const PopupMenuDivider(height: 9),
+                      nodeMenuItem(
+                        value: 'delete',
+                        icon: Icons.delete_outline_rounded,
+                        label: isUrlSubscription ? '删除订阅' : '删除分组',
+                        color: scheme.error,
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ],
           ],
@@ -2170,61 +2173,64 @@ class _NodeTile extends StatelessWidget {
             ),
             const SizedBox(width: 3),
           ],
-          SizedBox(
-            width: 24,
-            height: 24,
-            child: PopupMenuButton<String>(
-              tooltip: '节点操作',
-              padding: EdgeInsets.zero,
-              iconSize: 17,
-              onSelected: (value) {
-                switch (value) {
-                  case 'test':
-                    controller.queueSingleNodeTest(node);
-                  case 'edit':
-                    onEdit();
-                  case 'delete':
-                    onDelete();
-                  case 'favorite':
-                    onToggleFavorite();
-                  case 'auto':
-                    onToggleAuto();
-                }
-              },
-              itemBuilder: (context) => [
-                nodeMenuItem(
-                  value: 'test',
-                  icon: Icons.speed_rounded,
-                  label: '测试节点延迟',
-                  enabled: !testing && controller.canQueueNodeTest,
-                ),
-                nodeMenuItem(
-                  value: 'edit',
-                  icon: Icons.edit_outlined,
-                  label: '编辑节点',
-                ),
-                nodeMenuItem(
-                  value: 'favorite',
-                  icon: node.favorite
-                      ? Icons.star_outline_rounded
-                      : Icons.star_rounded,
-                  label: node.favorite ? '取消收藏' : '收藏',
-                ),
-                nodeMenuItem(
-                  value: 'auto',
-                  icon: node.autoEnabled
-                      ? Icons.remove_done_rounded
-                      : Icons.playlist_add_check_rounded,
-                  label: node.autoEnabled ? '移出自动候选' : '加入自动候选',
-                ),
-                const PopupMenuDivider(height: 9),
-                nodeMenuItem(
-                  value: 'delete',
-                  icon: Icons.delete_outline_rounded,
-                  label: '删除',
-                  color: Theme.of(context).colorScheme.error,
-                ),
-              ],
+          Semantics(
+            container: true,
+            child: SizedBox(
+              width: 24,
+              height: 24,
+              child: PopupMenuButton<String>(
+                tooltip: '节点操作',
+                padding: EdgeInsets.zero,
+                iconSize: 17,
+                onSelected: (value) {
+                  switch (value) {
+                    case 'test':
+                      controller.queueSingleNodeTest(node);
+                    case 'edit':
+                      onEdit();
+                    case 'delete':
+                      onDelete();
+                    case 'favorite':
+                      onToggleFavorite();
+                    case 'auto':
+                      onToggleAuto();
+                  }
+                },
+                itemBuilder: (context) => [
+                  nodeMenuItem(
+                    value: 'test',
+                    icon: Icons.speed_rounded,
+                    label: '测试节点延迟',
+                    enabled: !testing && controller.canQueueNodeTest,
+                  ),
+                  nodeMenuItem(
+                    value: 'edit',
+                    icon: Icons.edit_outlined,
+                    label: '编辑节点',
+                  ),
+                  nodeMenuItem(
+                    value: 'favorite',
+                    icon: node.favorite
+                        ? Icons.star_outline_rounded
+                        : Icons.star_rounded,
+                    label: node.favorite ? '取消收藏' : '收藏',
+                  ),
+                  nodeMenuItem(
+                    value: 'auto',
+                    icon: node.autoEnabled
+                        ? Icons.remove_done_rounded
+                        : Icons.playlist_add_check_rounded,
+                    label: node.autoEnabled ? '移出自动候选' : '加入自动候选',
+                  ),
+                  const PopupMenuDivider(height: 9),
+                  nodeMenuItem(
+                    value: 'delete',
+                    icon: Icons.delete_outline_rounded,
+                    label: '删除',
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ],
+              ),
             ),
           ),
         ],

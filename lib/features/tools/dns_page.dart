@@ -9,7 +9,11 @@ import '../../domain/dns_configuration.dart';
 import '../../domain/models.dart';
 import '../../state/app_controller.dart';
 
-typedef _DnsTestResult = ({List<(String, String)> fields, String? error});
+typedef _DnsTestResult = ({
+  List<(String, String)> fields,
+  String? warning,
+  String? error,
+});
 
 class DnsPage extends StatefulWidget {
   const DnsPage({super.key});
@@ -215,7 +219,7 @@ class _DnsPageState extends State<DnsPage> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  _ruleCard(controller, editable: editable),
+                  _ruleCard(editable: editable),
                   const SizedBox(height: 16),
                   _testCard(controller),
                 ],
@@ -368,7 +372,9 @@ class _DnsPageState extends State<DnsPage> {
               ],
               if (hint != null) ...[const SizedBox(height: 12), Text(hint)],
               if (_testResult case final result?
-                  when result.fields.isNotEmpty || result.error != null) ...[
+                  when result.fields.isNotEmpty ||
+                      result.warning != null ||
+                      result.error != null) ...[
                 const SizedBox(height: 16),
                 const Divider(height: 1),
                 const SizedBox(height: 16),
@@ -381,7 +387,7 @@ class _DnsPageState extends State<DnsPage> {
     );
   }
 
-  Widget _ruleCard(AppController controller, {required bool editable}) {
+  Widget _ruleCard({required bool editable}) {
     const ruleListRadius = BorderRadius.all(Radius.circular(12));
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
@@ -390,7 +396,7 @@ class _DnsPageState extends State<DnsPage> {
     );
     final rules = _draft.rules;
     return SectionCard(
-      title: '域名分流规则',
+      title: 'DNS分流规则',
       icon: Icons.rule_rounded,
       trailing: TextButton.icon(
         onPressed: editable ? _edit : null,
@@ -399,11 +405,7 @@ class _DnsPageState extends State<DnsPage> {
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
         children: [
-          if (!_draft.dnsRouting ||
-              controller.settings.splitMode != SplitMode.rule)
-            Text('规则模式下开启 DNS 分流时生效。', style: secondaryStyle),
           Material(
             color: colors.surface,
             shape: RoundedRectangleBorder(
@@ -471,6 +473,7 @@ class _DnsPageState extends State<DnsPage> {
     final colors = theme.colorScheme;
     final target = _targetLabel(rule.target);
     final match = _matchLabel(rule.match);
+    final ruleMode = AppScope.of(context).settings.splitMode == SplitMode.rule;
     final secondaryStyle = theme.textTheme.labelMedium?.copyWith(
       color: colors.onSurfaceVariant,
     );
@@ -486,8 +489,8 @@ class _DnsPageState extends State<DnsPage> {
             children: [
               ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: labelWidth),
-                child: Tooltip(
-                  message: rule.target == DnsTarget.custom
+                child: SemanticsTooltipAnchor(
+                  tooltip: rule.target == DnsTarget.custom
                       ? '$target · ${rule.server}'
                       : target,
                   excludeFromSemantics: rule.target != DnsTarget.custom,
@@ -546,26 +549,35 @@ class _DnsPageState extends State<DnsPage> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          PopupMenuButton<String>(
-            enabled: editable,
-            tooltip: '域名规则操作',
-            onSelected: (action) {
-              switch (action) {
-                case 'edit':
-                  _edit(index: index);
-                case 'delete':
-                  _changeRules((rules) => rules.removeAt(index));
-              }
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'edit', child: Text('编辑')),
-              const PopupMenuItem(value: 'delete', child: Text('删除')),
-            ],
+          Semantics(
+            container: true,
+            child: PopupMenuButton<String>(
+              enabled: editable,
+              tooltip: '域名规则操作',
+              onSelected: (action) {
+                switch (action) {
+                  case 'edit':
+                    _edit(index: index);
+                  case 'delete':
+                    _changeRules((rules) => rules.removeAt(index));
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'edit', child: Text('编辑')),
+                const PopupMenuItem(value: 'delete', child: Text('删除')),
+              ],
+            ),
           ),
           Semantics(
             label: '启用第 ${index + 1} 条规则',
             child: Switch(
               value: rule.enabled,
+              inactiveThumbColor: colors.onSurfaceVariant,
+              inactiveTrackColor: colors.surfaceContainerHighest,
+              activeThumbColor: ruleMode ? null : colors.onSurfaceVariant,
+              activeTrackColor: ruleMode
+                  ? null
+                  : colors.surfaceContainerHighest,
               onChanged: editable
                   ? (enabled) => _changeRules(
                       (rules) => rules[index] = DnsRule(
@@ -590,8 +602,8 @@ class _DnsPageState extends State<DnsPage> {
           enabled: reorderable,
           child: MouseRegion(
             cursor: reorderable ? SystemMouseCursors.grab : MouseCursor.defer,
-            child: Tooltip(
-              message: reorderable ? '拖动调整顺序' : '',
+            child: SemanticsTooltipAnchor(
+              tooltip: reorderable ? '拖动调整顺序' : '',
               child: SizedBox(
                 width: 28,
                 height: 48,
@@ -641,9 +653,14 @@ class _DnsPageState extends State<DnsPage> {
     try {
       final result = await controller.testDns(host);
       if (!mounted) return;
-      final applied = controller.settings.dnsOrDefault.rules;
+      final settings = controller.settings.dnsOrDefault;
+      final applied = settings.rules;
       final rule = result.rule;
       final error = result.error;
+      final ruleMode = controller.settings.splitMode == SplitMode.rule;
+      final inactiveRule = rule == null && !ruleMode && settings.dnsRouting
+          ? dnsRuleIndexForHost(applied, host)
+          : null;
       setState(
         () => _testResult = (
           fields: [
@@ -655,12 +672,21 @@ class _DnsPageState extends State<DnsPage> {
             if (result.addresses.isNotEmpty)
               ('解析地址', result.addresses.join('\n')),
           ],
+          warning:
+              !ruleMode &&
+                  settings.dnsRouting &&
+                  (rule != null || inactiveRule != null)
+              ? '未启用规则模式，DNS分流规则不生效'
+              : null,
           error: error == null ? null : _probeMessage(result.stage, error),
         ),
       );
     } on Exception catch (error) {
       if (mounted) {
-        setState(() => _testResult = (fields: [], error: _message(error)));
+        setState(
+          () =>
+              _testResult = (fields: [], warning: null, error: _message(error)),
+        );
       }
     } finally {
       if (mounted) setState(() => _testing = false);
@@ -786,6 +812,13 @@ class _DnsTestDetails extends StatelessWidget {
               error,
               style: theme.textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.error,
+              ),
+            ),
+          if (result.warning case final warning?)
+            SelectableText(
+              warning,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.tertiary,
               ),
             ),
         ],

@@ -54,20 +54,23 @@ class HeaderIconButton extends StatelessWidget {
         ),
       );
     }
-    return IconButton(
-      tooltip: tooltip,
-      onPressed: onPressed,
-      style: IconButton.styleFrom(
-        minimumSize: const Size.square(size),
-        fixedSize: const Size.square(size),
-        padding: EdgeInsets.zero,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        backgroundColor: fill,
-        disabledBackgroundColor: scheme.surfaceContainerHigh,
-        foregroundColor: foreground,
-        shape: shape,
+    return Semantics(
+      container: true,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        style: IconButton.styleFrom(
+          minimumSize: const Size.square(size),
+          fixedSize: const Size.square(size),
+          padding: EdgeInsets.zero,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          backgroundColor: fill,
+          disabledBackgroundColor: scheme.surfaceContainerHigh,
+          foregroundColor: foreground,
+          shape: shape,
+        ),
+        icon: Icon(icon, size: 21),
       ),
-      icon: Icon(icon, size: 21),
     );
   }
 }

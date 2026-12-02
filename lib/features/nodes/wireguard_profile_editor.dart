@@ -131,15 +131,18 @@ class _WireGuardProfileEditorState extends State<WireGuardProfileEditor> {
                   children: [
                     Expanded(child: Text('对端 ${index + 1}')),
                     if (_peers.length > 1)
-                      IconButton(
-                        tooltip: '移除对端 ${index + 1}',
-                        onPressed: () {
-                          setState(() => _peers.remove(peer));
-                          WidgetsBinding.instance.addPostFrameCallback(
-                            (_) => peer.dispose(),
-                          );
-                        },
-                        icon: const Icon(Icons.remove_circle_outline),
+                      Semantics(
+                        container: true,
+                        child: IconButton(
+                          tooltip: '移除对端 ${index + 1}',
+                          onPressed: () {
+                            setState(() => _peers.remove(peer));
+                            WidgetsBinding.instance.addPostFrameCallback(
+                              (_) => peer.dispose(),
+                            );
+                          },
+                          icon: const Icon(Icons.remove_circle_outline),
+                        ),
                       ),
                   ],
                 ),

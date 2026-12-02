@@ -202,6 +202,7 @@ class AppController extends ChangeNotifier {
   bool _changingWireGuard = false;
   bool _savingAdvancedConfig = false;
   Future<void>? _configApply;
+  Future<void>? _ruleSetOperation;
   int _lastUpTotal = 0;
   int _lastDownTotal = 0;
   DateTime? _lastTrafficAt;
@@ -622,7 +623,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _autoUpdateRuleSets() async {
-    if (!settings.ruleSetAutoUpdate) return;
+    if (!settings.ruleSetAutoUpdate || updatingRuleSets) return;
     if (ruleSetStatus != null &&
         !await ruleSets.isUpdateDue(const Duration(hours: 24))) {
       return;
@@ -631,43 +632,63 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> updateRuleSets({bool automatic = false}) async {
-    if (_ruleSetUpdatesStopped || updatingRuleSets || _savingAdvancedConfig) {
+    if (_ruleSetUpdatesStopped || _savingAdvancedConfig || updatingRuleSets) {
       return;
     }
-    updatingRuleSets = true;
-    ruleSetError = null;
-    notifyListeners();
-    try {
-      final result = await ruleSets.update();
-      ruleSetStatus = result.status;
-      if (result.updated && (!automatic || running)) {
-        notice = running ? '规则集已更新，重新连接后生效。' : '规则集已更新，将在下次连接时生效。';
-      } else if (!automatic) {
-        notice = '规则集已是最新。';
+    await _startRuleSetOperation(() async {
+      updatingRuleSets = true;
+      ruleSetError = null;
+      notifyListeners();
+      try {
+        final result = await ruleSets.update();
+        ruleSetStatus = result.status;
+        if (result.updated && (!automatic || running)) {
+          notice = running ? '规则集已更新，重新连接后生效。' : '规则集已更新，将在下次连接时生效。';
+        } else if (!automatic) {
+          notice = '规则集已是最新。';
+        }
+      } catch (e) {
+        ruleSetError = _friendlyError(e);
+      } finally {
+        updatingRuleSets = false;
+        if (!_ruleSetUpdatesStopped) notifyListeners();
       }
-    } catch (e) {
-      ruleSetError = _friendlyError(e);
-    } finally {
-      updatingRuleSets = false;
-      if (!_ruleSetUpdatesStopped) notifyListeners();
-    }
+    });
   }
 
   Future<void> resetBuiltInRuleSets() async {
-    if (_ruleSetUpdatesStopped || updatingRuleSets || _savingAdvancedConfig) {
-      return;
-    }
-    updatingRuleSets = true;
-    ruleSetError = null;
-    notifyListeners();
-    try {
-      ruleSetStatus = await ruleSets.resetToBundled();
-      notice = running ? '已恢复内置规则，重新连接后生效。' : '已恢复内置规则。';
-    } catch (e) {
-      ruleSetError = _friendlyError(e);
-    } finally {
-      updatingRuleSets = false;
-      if (!_ruleSetUpdatesStopped) notifyListeners();
+    if (_ruleSetUpdatesStopped || _savingAdvancedConfig) return;
+    await _startRuleSetOperation(() async {
+      updatingRuleSets = true;
+      ruleSetError = null;
+      notifyListeners();
+      try {
+        ruleSetStatus = await ruleSets.resetToBundled();
+        notice = running ? '已恢复内置规则，重新连接后生效。' : '已恢复内置规则。';
+      } catch (e) {
+        ruleSetError = _friendlyError(e);
+      } finally {
+        updatingRuleSets = false;
+        if (!_ruleSetUpdatesStopped) notifyListeners();
+      }
+    });
+  }
+
+  Future<void> _startRuleSetOperation(Future<void> Function() body) {
+    if (_ruleSetOperation case final operation?) return operation;
+    late final Future<void> operation;
+    operation = body().whenComplete(() {
+      if (identical(_ruleSetOperation, operation)) _ruleSetOperation = null;
+    });
+    _ruleSetOperation = operation;
+    return operation;
+  }
+
+  Future<void> _waitForRuleSetOperation() async {
+    while (true) {
+      final operation = _ruleSetOperation;
+      if (operation == null) return;
+      await operation;
     }
   }
 
@@ -1379,6 +1400,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateDns(DnsSettings Function(DnsSettings) change) async {
     if (_appearanceSave case final save?) await save.future;
+    await _waitForRuleSetOperation();
     _checkDnsApply();
     if (!dnsSettingsManaged) {
       throw const ConfigCompileException('当前模式由自定义配置或 WireGuard 管理 DNS');
@@ -1399,6 +1421,7 @@ class AppController extends ChangeNotifier {
 
   Future<DnsProbeResult> testDns(String host) async {
     final domain = dnsDomain(host);
+    await _waitForRuleSetOperation();
     _checkDnsApply();
     if (!canTestDns) {
       throw const ConfigCompileException('请先连接当前配置或等待节点测速结束。');

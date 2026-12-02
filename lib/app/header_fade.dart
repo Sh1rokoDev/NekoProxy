@@ -105,7 +105,7 @@ class HeaderScaffold extends StatelessWidget {
     required this.title,
     required this.body,
     this.actions = const [],
-    this.floatingActionButton,
+    this.bottomActions = const [],
     this.maxContentWidth = defaultContentWidth,
     this.scrollsBehindHeader = true,
   });
@@ -117,7 +117,7 @@ class HeaderScaffold extends StatelessWidget {
   final Widget title;
   final Widget Function(double headerInset) body;
   final List<Widget> actions;
-  final Widget? floatingActionButton;
+  final List<Widget> bottomActions;
 
   final double maxContentWidth;
   final bool scrollsBehindHeader;
@@ -149,8 +149,27 @@ class HeaderScaffold extends StatelessWidget {
           ],
         ];
         return Scaffold(
+          // Keep the viewport behind the actions and expose their height as
+          // bottom padding so the last scrollable item can clear them.
+          extendBody: bottomActions.isNotEmpty,
           extendBodyBehindAppBar: true,
-          floatingActionButton: floatingActionButton,
+          bottomNavigationBar: bottomActions.isEmpty
+              ? null
+              : Padding(
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.viewInsetsOf(context).bottom,
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    minimum: EdgeInsets.fromLTRB(gutter, 8, gutter, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      spacing: _actionGap,
+                      children: bottomActions,
+                    ),
+                  ),
+                ),
           appBar: AppBar(
             toolbarHeight: verticalPadding + rowHeight,
             automaticallyImplyLeading: false,

@@ -457,7 +457,14 @@ AllowedIPs = 172.16.0.7/16
     expect(dialer['protect_windows'], isNull);
     expect(dialer['block_uncovered'], isTrue);
     final dns = windows.json['dns'] as Map;
-    final resolver = (dns['servers'] as List).single as Map;
+    final servers = (dns['servers'] as List).cast<Map>();
+    final observed = servers.singleWhere(
+      (server) => server['tag'] == 'dns-direct',
+    );
+    expect(observed['type'], 'neko-dns-observed');
+    final resolver = servers.singleWhere(
+      (server) => server['tag'] == observed['server'],
+    );
     expect(resolver['type'], 'neko-wireguard-dns');
     expect(resolver['detour'], 'direct');
 

@@ -78,14 +78,14 @@ func (d *observedDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Ms
 		return nil, err
 	}
 	if d.fallback == "" {
-		return transport.Exchange(ctx, message)
+		return d.exchange(ctx, transport, message)
 	}
 	limit := 4 * time.Second
 	if deadline, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(deadline)/2)
 	}
 	attempt, cancel := context.WithTimeout(ctx, limit)
-	response, err := transport.Exchange(attempt, message.Copy())
+	response, err := d.exchange(attempt, transport, message.Copy())
 	cancel()
 	if err == nil || ctx.Err() != nil || !dnsTransportFailure(err) {
 		return response, err
@@ -102,11 +102,42 @@ func (d *observedDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Ms
 		}
 		trace.mu.Unlock()
 	}
-	return fallback.Exchange(ctx, message)
+	return d.exchange(ctx, fallback, message)
+}
+
+func (d *observedDNS) exchange(ctx context.Context, shared adapter.DNSTransport, message *mdns.Msg) (*mdns.Msg, error) {
+	trace := probeTraceFrom(ctx)
+	if trace == nil {
+		return shared.Exchange(ctx, message)
+	}
+	options, ok := trace.servers[shared.Tag()]
+	if !ok {
+		return shared.Exchange(ctx, message)
+	}
+	switch options.Type {
+	case "udp", "tcp", "tls", "https", "quic", "h3", wireGuardDNSType:
+	default:
+		return shared.Exchange(ctx, message)
+	}
+	// A pooled upstream connection may predate this probe and have used a
+	// different node. Dial independently without resetting the live DNS pool.
+	registry := service.FromContext[adapter.DNSTransportRegistry](d.ctx)
+	transport, err := registry.CreateDNSTransport(d.ctx, trace.logger, options.Tag, options.Type, options.Options)
+	if err != nil {
+		return nil, err
+	}
+	scope := adapter.NewScope(ctx, trace.logger)
+	defer scope.Close()
+	for _, stage := range adapter.ListStartStages {
+		if err := scope.Start(options.Tag, transport, stage); err != nil {
+			return nil, err
+		}
+	}
+	return transport.Exchange(ctx, message)
 }
 
 func (d *observedDNS) ExchangeAsync(ctx context.Context, message *mdns.Msg, callback func(*mdns.Msg, error)) {
-	if d.fallback != "" {
+	if d.fallback != "" || probeTraceFrom(ctx) != nil {
 		go func() {
 			response, err := d.Exchange(ctx, message)
 			callback(response, err)
@@ -142,8 +173,10 @@ type DNSProbeResult struct {
 
 type dnsProbeKey struct{}
 type dnsProbeTrace struct {
-	mu     sync.Mutex
-	result DNSProbeResult
+	mu      sync.Mutex
+	result  DNSProbeResult
+	servers map[string]option.DNSServerOptions
+	logger  log.ContextLogger
 }
 
 func probeTraceFrom(ctx context.Context) *dnsProbeTrace {
@@ -154,6 +187,14 @@ func probeTraceFrom(ctx context.Context) *dnsProbeTrace {
 func (t *dnsProbeTrace) setOutbound(outbound string) {
 	t.mu.Lock()
 	t.result.Outbound = outbound
+	t.mu.Unlock()
+}
+
+func (t *dnsProbeTrace) recordDetour(from, to string) {
+	t.mu.Lock()
+	if t.result.Outbound == "" || t.result.Outbound == from {
+		t.result.Outbound = to
+	}
 	t.mu.Unlock()
 }
 
@@ -212,7 +253,7 @@ func validateDNSRegex(rules []option.DNSRule) error {
 
 func (e *Engine) ProbeDNS(ctx context.Context, host, probeURL string) DNSProbeResult {
 	e.mu.Lock()
-	instance, engineCtx := e.instance, e.ctx
+	instance, engineCtx, servers := e.instance, e.ctx, e.dnsByTag
 	e.mu.Unlock()
 	if instance == nil {
 		return DNSProbeResult{Stage: "runtime", Error: "核心未运行"}
@@ -227,7 +268,7 @@ func (e *Engine) ProbeDNS(ctx context.Context, host, probeURL string) DNSProbeRe
 	defer cancel()
 	stop := context.AfterFunc(engineCtx, cancel)
 	defer stop()
-	trace := &dnsProbeTrace{}
+	trace := &dnsProbeTrace{servers: servers, logger: instance.LogFactory().NewLogger("dns-probe")}
 	router := service.FromContext[adapter.DNSRouter](engineCtx)
 	dnsCtx := context.WithValue(ctx, dnsProbeKey{}, trace)
 	addresses, err := router.Lookup(dnsCtx, host, adapter.DNSQueryOptions{

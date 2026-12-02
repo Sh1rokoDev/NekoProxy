@@ -66,142 +66,151 @@ class _IngressPageState extends State<IngressPage> {
     final windows = Platform.isWindows;
     return HeaderScaffold(
       title: const Text('本地监听与 TUN'),
-      body: (headerInset) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(24, headerInset, 24, 24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: HeaderScaffold.defaultContentWidth,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SectionCard(
-                  title: '本地代理',
-                  icon: Icons.settings_ethernet_rounded,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        controller: _port,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                          labelText: '混合端口（HTTP + SOCKS）',
+      bottomActions: [
+        FloatingActionButton.extended(
+          heroTag: null,
+          onPressed: controller.busy ? null : () => _save(controller),
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('保存并应用'),
+        ),
+      ],
+      body: (headerInset) => Builder(
+        builder: (context) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            headerInset,
+            24,
+            24 + MediaQuery.paddingOf(context).bottom,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: HeaderScaffold.defaultContentWidth,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SectionCard(
+                    title: '本地代理',
+                    icon: Icons.settings_ethernet_rounded,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _port,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '混合端口（HTTP + SOCKS）',
+                          ),
                         ),
-                      ),
-                      SwitchRow(
-                        title: '允许局域网访问',
-                        value: _allowLan,
-                        onChanged: (value) => setState(() => _allowLan = value),
-                      ),
-                      if (controller.isLinux) ...[
+                        SwitchRow(
+                          title: '允许局域网访问',
+                          value: _allowLan,
+                          onChanged: (value) =>
+                              setState(() => _allowLan = value),
+                        ),
+                        if (controller.isLinux) ...[
+                          const Divider(height: 24),
+                          _LinuxProxyAddresses(
+                            port:
+                                controller.settings.inboundOrDefault.localPort,
+                            desktopProxyAvailable:
+                                controller.supportsSystemProxy,
+                          ),
+                        ],
                         const Divider(height: 24),
-                        _LinuxProxyAddresses(
-                          port: controller.settings.inboundOrDefault.localPort,
-                          desktopProxyAvailable: controller.supportsSystemProxy,
+                        Text('入站认证（可选）', style: theme.textTheme.titleSmall),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _username,
+                                decoration: const InputDecoration(
+                                  labelText: '用户名',
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _password,
+                                obscureText: true,
+                                decoration: const InputDecoration(
+                                  labelText: '密码',
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
-                      const Divider(height: 24),
-                      Text('入站认证（可选）', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _username,
-                              decoration: const InputDecoration(
-                                labelText: '用户名',
-                              ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SectionCard(
+                    title: controller.isAndroid ? 'VPN / TUN' : 'TUN 模式',
+                    icon: Icons.shield_outlined,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _mtu,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(labelText: 'MTU'),
+                        ),
+                        const SizedBox(height: 12),
+                        DropdownButtonFormField<StackMode>(
+                          borderRadius: appMenuRadius,
+                          dropdownColor: Theme.of(context).popupMenuTheme.color,
+                          initialValue: _stack,
+                          decoration: const InputDecoration(labelText: '网络栈'),
+                          items: const [
+                            DropdownMenuItem(
+                              value: StackMode.mixed,
+                              child: Text('mixed'),
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              controller: _password,
-                              obscureText: true,
-                              decoration: const InputDecoration(
-                                labelText: '密码',
-                              ),
+                            DropdownMenuItem(
+                              value: StackMode.system,
+                              child: Text('system'),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                            DropdownMenuItem(
+                              value: StackMode.gvisor,
+                              child: Text('gvisor'),
+                            ),
+                          ],
+                          onChanged: windows
+                              ? null
+                              : (value) =>
+                                    setState(() => _stack = value ?? _stack),
+                        ),
+                        SwitchRow(
+                          title: '启用 IPv6',
+                          value: _ipv6,
+                          onChanged: (value) => setState(() => _ipv6 = value),
+                        ),
+                        SwitchRow(
+                          title: '自动路由',
+                          value: _autoRoute,
+                          onChanged: (value) =>
+                              setState(() => _autoRoute = value),
+                        ),
+                        SwitchRow(
+                          title: '严格路由',
+                          value: _strictRoute,
+                          onChanged: (value) =>
+                              setState(() => _strictRoute = value),
+                        ),
+                        SwitchRow(
+                          title: '局域网直连',
+                          value: _bypassLan,
+                          onChanged: (value) =>
+                              setState(() => _bypassLan = value),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                SectionCard(
-                  title: controller.isAndroid ? 'VPN / TUN' : 'TUN 模式',
-                  icon: Icons.shield_outlined,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        controller: _mtu,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: 'MTU'),
-                      ),
-                      const SizedBox(height: 12),
-                      DropdownButtonFormField<StackMode>(
-                        borderRadius: appMenuRadius,
-                        dropdownColor: Theme.of(context).popupMenuTheme.color,
-                        initialValue: _stack,
-                        decoration: const InputDecoration(labelText: '网络栈'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: StackMode.mixed,
-                            child: Text('mixed'),
-                          ),
-                          DropdownMenuItem(
-                            value: StackMode.system,
-                            child: Text('system'),
-                          ),
-                          DropdownMenuItem(
-                            value: StackMode.gvisor,
-                            child: Text('gvisor'),
-                          ),
-                        ],
-                        onChanged: windows
-                            ? null
-                            : (value) =>
-                                  setState(() => _stack = value ?? _stack),
-                      ),
-                      SwitchRow(
-                        title: '启用 IPv6',
-                        value: _ipv6,
-                        onChanged: (value) => setState(() => _ipv6 = value),
-                      ),
-                      SwitchRow(
-                        title: '自动路由',
-                        value: _autoRoute,
-                        onChanged: (value) =>
-                            setState(() => _autoRoute = value),
-                      ),
-                      SwitchRow(
-                        title: '严格路由',
-                        value: _strictRoute,
-                        onChanged: (value) =>
-                            setState(() => _strictRoute = value),
-                      ),
-                      SwitchRow(
-                        title: '局域网直连',
-                        value: _bypassLan,
-                        onChanged: (value) =>
-                            setState(() => _bypassLan = value),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 20),
-                Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: FilledButton.icon(
-                    onPressed: controller.busy ? null : () => _save(controller),
-                    icon: const Icon(Icons.save_outlined),
-                    label: const Text('保存并应用'),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

@@ -100,7 +100,7 @@ void main() {
     expect(closeX, lessThan(extensionX));
     expect(extensionX, lessThan(overrideX));
     final fab = tester.getRect(find.byType(FloatingActionButton));
-    expect(fab.right, closeTo(304, 1));
+    expect(fab.right, closeTo(tester.getRect(editor).right, 1));
     expect(fab.bottom, closeTo(784, 1));
     expect(find.text('与生成的配置合并'), findsNothing);
     expect(find.byType(Switch), findsNothing);

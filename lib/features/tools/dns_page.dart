@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_scope.dart';
@@ -10,6 +8,8 @@ import '../../app/theme.dart';
 import '../../domain/dns_configuration.dart';
 import '../../domain/models.dart';
 import '../../state/app_controller.dart';
+
+typedef _DnsTestResult = ({List<(String, String)> fields, String? error});
 
 class DnsPage extends StatefulWidget {
   const DnsPage({super.key});
@@ -34,8 +34,7 @@ class _DnsPageState extends State<DnsPage> {
   final _proxyBackup = TextEditingController();
   final _testHost = TextEditingController();
   final _strategyField = GlobalKey<FormFieldState<String>>();
-  final _verifiedRules = <int, String>{};
-  String? _testResult;
+  _DnsTestResult? _testResult;
   bool _testing = false;
   bool _initialized = false;
   Future<bool>? _editTask;
@@ -95,229 +94,224 @@ class _DnsPageState extends State<DnsPage> {
         controller.dnsSettingsManaged && !controller.busy && !_testing;
     return HeaderScaffold(
       title: const Text('DNS'),
-      body: (headerInset) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(24, headerInset, 24, 24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: HeaderScaffold.defaultContentWidth,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!controller.dnsSettingsManaged)
-                  const Padding(
-                    padding: EdgeInsets.only(bottom: 16),
-                    child: Text('当前由完整自定义配置或独立 WireGuard 管理 DNS。'),
-                  ),
-                SectionCard(
-                  title: '解析服务器',
-                  icon: Icons.travel_explore_rounded,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _settingField(controller, _direct, '直连 DNS'),
-                      _settingField(controller, _proxy, '代理 DNS'),
-                      DropdownButtonFormField<String>(
-                        borderRadius: appMenuRadius,
-                        dropdownColor: Theme.of(context).popupMenuTheme.color,
-                        key: _strategyField,
-                        initialValue: dns.strategy,
-                        decoration: const InputDecoration(labelText: '域名解析策略'),
-                        items: const [
-                          DropdownMenuItem(
-                            value: 'prefer_ipv4',
-                            child: Text('优先 IPv4'),
+      bottomActions: [
+        TextFieldTapRegion(
+          child: FloatingActionButton.extended(
+            heroTag: null,
+            onPressed: editable ? () => _save(controller) : null,
+            icon: const Icon(Icons.save_outlined),
+            label: const Text('保存并应用'),
+          ),
+        ),
+      ],
+      body: (headerInset) => Builder(
+        builder: (context) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            headerInset,
+            24,
+            24 + MediaQuery.paddingOf(context).bottom,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: HeaderScaffold.defaultContentWidth,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!controller.dnsSettingsManaged)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 16),
+                      child: Text('当前由完整自定义配置或独立 WireGuard 管理 DNS。'),
+                    ),
+                  SectionCard(
+                    title: '解析服务器',
+                    icon: Icons.travel_explore_rounded,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _settingField(controller, _direct, '直连 DNS'),
+                        _settingField(controller, _proxy, '代理 DNS'),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          borderRadius: appMenuRadius,
+                          dropdownColor: Theme.of(context).popupMenuTheme.color,
+                          key: _strategyField,
+                          initialValue: dns.strategy,
+                          decoration: const InputDecoration(
+                            labelText: '域名解析策略',
                           ),
-                          DropdownMenuItem(
-                            value: 'prefer_ipv6',
-                            child: Text('优先 IPv6'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'ipv4_only',
-                            child: Text('仅 IPv4'),
-                          ),
-                          DropdownMenuItem(
-                            value: 'ipv6_only',
-                            child: Text('仅 IPv6'),
-                          ),
-                        ],
-                        onChanged: editable
-                            ? (value) async {
-                                if (value != null) {
-                                  final saved = await _apply(
-                                    controller,
-                                    (next) => next..strategy = value,
-                                  );
-                                  if (!saved && mounted) {
-                                    _strategyField.currentState?.reset();
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'prefer_ipv4',
+                              child: Text('优先 IPv4'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'prefer_ipv6',
+                              child: Text('优先 IPv6'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'ipv4_only',
+                              child: Text('仅 IPv4'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'ipv6_only',
+                              child: Text('仅 IPv6'),
+                            ),
+                          ],
+                          onChanged: editable
+                              ? (value) async {
+                                  if (value != null) {
+                                    final saved = await _apply(
+                                      controller,
+                                      (next) => next..strategy = value,
+                                    );
+                                    if (!saved && mounted) {
+                                      _strategyField.currentState?.reset();
+                                    }
                                   }
                                 }
-                              }
-                            : null,
-                      ),
-                      const SizedBox(height: 12),
-                      _settingField(controller, _timeout, '单次查询超时'),
-                    ],
+                              : null,
+                        ),
+                        const SizedBox(height: 12),
+                        _settingField(controller, _timeout, '单次查询超时'),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                SectionCard(
-                  title: '引导解析',
-                  icon: Icons.dns_outlined,
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: Focus(
-                      canRequestFocus: false,
-                      onFocusChange: (focused) {
-                        if (!focused && mounted && !_testing) {
-                          _applyText(controller);
-                        }
-                      },
-                      child: ExpansionTile(
-                        title: const Text('DNS 与节点域名解析'),
-                        childrenPadding: const EdgeInsets.only(bottom: 8),
-                        children: [
-                          _settingField(
-                            controller,
-                            _bootstrap,
-                            'DNS 服务器域名解析',
-                            hint: '留空时自动发现',
-                            commitOnBlur: false,
-                          ),
-                          _settingField(
-                            controller,
-                            _bootstrapIp,
-                            '引导 DNS 的连接 IP',
-                            hint: '引导 DNS 使用域名时必填',
-                            commitOnBlur: false,
-                          ),
-                          _settingField(
-                            controller,
-                            _nodeBootstrap,
-                            '代理节点域名解析',
-                            hint: '留空时复用 DNS 引导',
-                            commitOnBlur: false,
-                          ),
-                          _settingField(
-                            controller,
-                            _nodeBootstrapIp,
-                            '节点解析服务器的连接 IP',
-                            commitOnBlur: false,
-                          ),
-                          _settingField(
-                            controller,
-                            _directIp,
-                            '直连 DNS 的连接 IP',
-                            hint: '选填，仍使用原域名验证证书',
-                          ),
-                          _settingField(
-                            controller,
-                            _proxyIp,
-                            '代理 DNS 的连接 IP',
-                            hint: '选填，仍使用原域名验证证书',
-                          ),
-                          _settingField(
-                            controller,
-                            _bootstrapBackup,
-                            '备用 DNS 引导',
-                            hint: '选填，须使用 IP 地址',
-                          ),
-                          _settingField(
-                            controller,
-                            _nodeBootstrapBackup,
-                            '备用节点引导',
-                            hint: '选填，须使用 IP 地址',
-                          ),
-                          _settingField(controller, _directBackup, '备用直连 DNS'),
-                          _settingField(controller, _proxyBackup, '备用代理 DNS'),
-                        ],
+                  const SizedBox(height: 16),
+                  SectionCard(
+                    title: '引导解析',
+                    icon: Icons.dns_outlined,
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Focus(
+                        canRequestFocus: false,
+                        onFocusChange: (focused) {
+                          if (!focused && mounted && !_testing) {
+                            _applyText(controller);
+                          }
+                        },
+                        child: ExpansionTile(
+                          title: const Text('DNS 与节点域名解析'),
+                          childrenPadding: const EdgeInsets.only(bottom: 8),
+                          children: [
+                            _settingField(
+                              controller,
+                              _bootstrap,
+                              'DNS 服务器域名解析',
+                              hint: '留空时自动发现',
+                              commitOnBlur: false,
+                            ),
+                            _settingField(
+                              controller,
+                              _bootstrapIp,
+                              '引导 DNS 的连接 IP',
+                              hint: '引导 DNS 使用域名时必填',
+                              commitOnBlur: false,
+                            ),
+                            _settingField(
+                              controller,
+                              _nodeBootstrap,
+                              '代理节点域名解析',
+                              hint: '留空时复用 DNS 引导',
+                              commitOnBlur: false,
+                            ),
+                            _settingField(
+                              controller,
+                              _nodeBootstrapIp,
+                              '节点解析服务器的连接 IP',
+                              commitOnBlur: false,
+                            ),
+                            _settingField(
+                              controller,
+                              _directIp,
+                              '直连 DNS 的连接 IP',
+                              hint: '选填，仍使用原域名验证证书',
+                            ),
+                            _settingField(
+                              controller,
+                              _proxyIp,
+                              '代理 DNS 的连接 IP',
+                              hint: '选填，仍使用原域名验证证书',
+                            ),
+                            _settingField(
+                              controller,
+                              _bootstrapBackup,
+                              '备用 DNS 引导',
+                              hint: '选填，须使用 IP 地址',
+                            ),
+                            _settingField(
+                              controller,
+                              _nodeBootstrapBackup,
+                              '备用节点引导',
+                              hint: '选填，须使用 IP 地址',
+                            ),
+                            _settingField(
+                              controller,
+                              _directBackup,
+                              '备用直连 DNS',
+                            ),
+                            _settingField(controller, _proxyBackup, '备用代理 DNS'),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                SectionCard(
-                  title: '行为',
-                  icon: Icons.settings_suggest_outlined,
-                  child: Column(
-                    children: [
-                      SwitchRow(
-                        title: 'DNS 分流',
-                        value: dns.dnsRouting,
-                        enabled: editable,
-                        onChanged: (value) => _apply(
-                          controller,
-                          (next) => next..dnsRouting = value,
+                  const SizedBox(height: 16),
+                  SectionCard(
+                    title: '行为',
+                    icon: Icons.settings_suggest_outlined,
+                    child: Column(
+                      children: [
+                        SwitchRow(
+                          title: 'DNS 分流',
+                          value: dns.dnsRouting,
+                          enabled: editable,
+                          onChanged: (value) => _apply(
+                            controller,
+                            (next) => next..dnsRouting = value,
+                          ),
                         ),
-                      ),
-                      SwitchRow(
-                        title: 'DNS 遵循路由',
-                        value:
-                            dns.upstreamRouting ==
-                            DnsUpstreamRouting.followRules,
-                        enabled: editable,
-                        onChanged: (value) => _apply(
-                          controller,
-                          (next) => next
-                            ..upstreamRouting = value
-                                ? DnsUpstreamRouting.followRules
-                                : DnsUpstreamRouting.direct,
+                        SwitchRow(
+                          title: 'DNS 遵循路由',
+                          value:
+                              dns.upstreamRouting ==
+                              DnsUpstreamRouting.followRules,
+                          enabled: editable,
+                          onChanged: (value) => _apply(
+                            controller,
+                            (next) => next
+                              ..upstreamRouting = value
+                                  ? DnsUpstreamRouting.followRules
+                                  : DnsUpstreamRouting.direct,
+                          ),
                         ),
-                      ),
-                      SwitchRow(
-                        title: '协议嗅探',
-                        value: dns.sniff,
-                        enabled: editable,
-                        onChanged: (value) =>
-                            _apply(controller, (next) => next..sniff = value),
-                      ),
-                      SwitchRow(
-                        title: 'DNS 反向映射',
-                        value: dns.reverseMapping,
-                        enabled: editable,
-                        onChanged: (value) => _apply(
-                          controller,
-                          (next) => next..reverseMapping = value,
+                        SwitchRow(
+                          title: '协议嗅探',
+                          value: dns.sniff,
+                          enabled: editable,
+                          onChanged: (value) =>
+                              _apply(controller, (next) => next..sniff = value),
                         ),
-                      ),
-                    ],
+                        SwitchRow(
+                          title: 'DNS 反向映射',
+                          value: dns.reverseMapping,
+                          enabled: editable,
+                          onChanged: (value) => _apply(
+                            controller,
+                            (next) => next..reverseMapping = value,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                _ruleCard(controller),
-                const SizedBox(height: 16),
-                SectionCard(
-                  title: '测试 DNS',
-                  icon: Icons.network_check_rounded,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _field(
-                        _testHost,
-                        '测试域名',
-                        onSubmitted: controller.canTestDns && !_testing
-                            ? () => _test(controller)
-                            : null,
-                      ),
-                      if (!controller.running &&
-                          controller.snapshot.useCustomConfig)
-                        const Text('连接完整自定义配置后可查询 DNS。'),
-                      Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: OutlinedButton(
-                          onPressed: controller.canTestDns && !_testing
-                              ? () => _test(controller)
-                              : null,
-                          child: Text(_testing ? '正在查询…' : '查询'),
-                        ),
-                      ),
-                      if (_testResult case final message?)
-                        SelectableText(message),
-                    ],
-                  ),
-                ),
-              ],
+                  const SizedBox(height: 16),
+                  _ruleCard(controller),
+                  const SizedBox(height: 16),
+                  _testCard(controller),
+                ],
+              ),
             ),
           ),
         ),
@@ -325,7 +319,70 @@ class _DnsPageState extends State<DnsPage> {
     );
   }
 
+  Widget _testCard(AppController controller) {
+    final query = controller.canTestDns && !_testing
+        ? () => _test(controller)
+        : null;
+    return SectionCard(
+      title: '测试 DNS',
+      icon: Icons.network_check_rounded,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final wide =
+              constraints.maxWidth >=
+              240 + MediaQuery.textScalerOf(context).scale(144);
+          final input = TextField(
+            controller: _testHost,
+            decoration: const InputDecoration(labelText: '测试域名'),
+            onSubmitted: query == null ? null : (_) => query(),
+          );
+          final button = OutlinedButton(
+            onPressed: query,
+            style: OutlinedButton.styleFrom(minimumSize: const Size(104, 48)),
+            child: Text(_testing ? '正在查询…' : '查询'),
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (wide)
+                Row(
+                  children: [
+                    Expanded(child: input),
+                    const SizedBox(width: 12),
+                    button,
+                  ],
+                )
+              else ...[
+                input,
+                const SizedBox(height: 12),
+                button,
+              ],
+              if (!controller.running &&
+                  controller.snapshot.useCustomConfig) ...[
+                const SizedBox(height: 12),
+                const Text('连接完整自定义配置后可查询 DNS。'),
+              ],
+              if (_testResult case final result?
+                  when result.fields.isNotEmpty || result.error != null) ...[
+                const SizedBox(height: 16),
+                const Divider(height: 1),
+                const SizedBox(height: 16),
+                _DnsTestDetails(result: result, wide: wide),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _ruleCard(AppController controller) {
+    const ruleListRadius = BorderRadius.all(Radius.circular(12));
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
     final dns = controller.settings.dnsOrDefault;
     final rules = dns.rules;
     final enabled =
@@ -333,104 +390,227 @@ class _DnsPageState extends State<DnsPage> {
     return SectionCard(
       title: '域名分流规则',
       icon: Icons.rule_rounded,
+      trailing: TextButton.icon(
+        onPressed: enabled ? () => _edit(controller) : null,
+        icon: const Icon(Icons.add_rounded, size: 18),
+        label: const Text('新增规则'),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 12,
         children: [
-          Text(
-            dns.dnsRouting && controller.settings.splitMode == SplitMode.rule
-                ? '按顺序匹配，首条命中后选用该 DNS。可用测试域名验证规则。'
-                : '规则模式下开启 DNS 分流时生效。',
+          if (!dns.dnsRouting ||
+              controller.settings.splitMode != SplitMode.rule)
+            Text('规则模式下开启 DNS 分流时生效。', style: secondaryStyle),
+          Material(
+            color: colors.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: ruleListRadius,
+              side: BorderSide(color: colors.outlineVariant),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: rules.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text('暂无域名分流规则', style: secondaryStyle),
+                  )
+                : ReorderableListView.builder(
+                    primary: false,
+                    padding: EdgeInsets.zero,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    buildDefaultDragHandles: false,
+                    // The dragged row is drawn outside the list's rounded clip.
+                    proxyDecorator: (child, index, animation) =>
+                        ClipRRect(borderRadius: ruleListRadius, child: child),
+                    itemCount: rules.length,
+                    onReorderItem: (oldIndex, newIndex) {
+                      if (!enabled ||
+                          _editTask != null ||
+                          !identical(
+                            rules,
+                            controller.settings.dnsOrDefault.rules,
+                          )) {
+                        return;
+                      }
+                      _changeRules(controller, (rules) {
+                        final rule = rules.removeAt(oldIndex);
+                        rules.insert(newIndex, rule);
+                      });
+                    },
+                    itemBuilder: (context, index) {
+                      final rule = rules[index];
+                      return Material(
+                        key: ObjectKey(rule),
+                        color: colors.surface,
+                        child: Column(
+                          children: [
+                            _ruleTile(
+                              controller,
+                              index,
+                              rule,
+                              editable: enabled,
+                              reorderable: enabled && rules.length > 1,
+                            ),
+                            if (index < rules.length - 1)
+                              const Divider(height: 1),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
           ),
-          for (final (index, rule) in rules.indexed)
-            Material(
-              type: MaterialType.transparency,
-              child: ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
+        ],
+      ),
+    );
+  }
+
+  Widget _ruleTile(
+    AppController controller,
+    int index,
+    DnsRule rule, {
+    required bool editable,
+    required bool reorderable,
+  }) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final target = _targetLabel(rule.target);
+    final match = _matchLabel(rule.match);
+    final secondaryStyle = theme.textTheme.labelMedium?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    return ListTile(
+      contentPadding: const EdgeInsetsDirectional.only(start: 12, end: 4),
+      horizontalTitleGap: 8,
+      minLeadingWidth: 28,
+      title: LayoutBuilder(
+        builder: (context, constraints) {
+          final labelWidth = constraints.maxWidth * 0.36;
+          return Row(
+            spacing: 6,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: labelWidth),
+                child: Tooltip(
+                  message: rule.target == DnsTarget.custom
+                      ? '$target · ${rule.server}'
+                      : target,
+                  excludeFromSemantics: rule.target != DnsTarget.custom,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: rule.enabled
+                          ? colors.secondaryContainer
+                          : colors.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: (labelWidth / 8).clamp(0.0, 8.0),
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        target,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: secondaryStyle?.copyWith(
+                          color: rule.enabled
+                              ? colors.onSecondaryContainer
+                              : colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: labelWidth),
+                child: Text(
+                  match,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: secondaryStyle,
+                ),
+              ),
+              Expanded(
+                child: Text(
                   rule.value,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                ),
-                subtitle: Text(
-                  '${_matchLabel(rule.match)} · ${_targetLabel(rule.target)}'
-                  '${rule.target == DnsTarget.custom ? ' · ${rule.server}' : ''}'
-                  '${rule.enabled && _verifiedRules[index] != jsonEncode(rule.toJson()) ? ' · 未验证' : ''}',
-                ),
-                onTap: enabled ? () => _edit(controller, index: index) : null,
-                trailing: PopupMenuButton<String>(
-                  enabled: enabled,
-                  tooltip: '域名规则操作',
-                  onSelected: (action) {
-                    switch (action) {
-                      case 'edit':
-                        _edit(controller, index: index);
-                      case 'toggle':
-                        _changeRules(
-                          controller,
-                          (rules) => rules[index] = DnsRule(
-                            match: rule.match,
-                            value: rule.value,
-                            target: rule.target,
-                            server: rule.server,
-                            address: rule.address,
-                            backup: rule.backup,
-                            enabled: !rule.enabled,
-                          ),
-                        );
-                      case 'up':
-                        _changeRules(
-                          controller,
-                          (rules) =>
-                              rules.insert(index - 1, rules.removeAt(index)),
-                        );
-                      case 'down':
-                        _changeRules(
-                          controller,
-                          (rules) =>
-                              rules.insert(index + 1, rules.removeAt(index)),
-                        );
-                      case 'delete':
-                        _changeRules(
-                          controller,
-                          (rules) => rules.removeAt(index),
-                        );
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'edit', child: Text('编辑')),
-                    PopupMenuItem(
-                      value: 'toggle',
-                      child: Text(rule.enabled ? '停用' : '启用'),
-                    ),
-                    PopupMenuItem(
-                      value: 'up',
-                      enabled: index > 0,
-                      child: const Text('上移'),
-                    ),
-                    PopupMenuItem(
-                      value: 'down',
-                      enabled: index + 1 < rules.length,
-                      child: const Text('下移'),
-                    ),
-                    const PopupMenuItem(value: 'delete', child: Text('删除')),
-                  ],
-                ),
-                leading: Icon(
-                  rule.enabled
-                      ? Icons.check_circle_outline
-                      : Icons.remove_circle_outline,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: rule.enabled
+                        ? colors.onSurface
+                        : colors.onSurfaceVariant,
+                  ),
                 ),
               ),
-            ),
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: OutlinedButton.icon(
-              onPressed: enabled ? () => _edit(controller) : null,
-              icon: const Icon(Icons.add),
-              label: const Text('新增规则'),
+            ],
+          );
+        },
+      ),
+      onTap: editable ? () => _edit(controller, index: index) : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          PopupMenuButton<String>(
+            enabled: editable,
+            tooltip: '域名规则操作',
+            onSelected: (action) {
+              switch (action) {
+                case 'edit':
+                  _edit(controller, index: index);
+                case 'delete':
+                  _changeRules(controller, (rules) => rules.removeAt(index));
+              }
+            },
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'edit', child: Text('编辑')),
+              const PopupMenuItem(value: 'delete', child: Text('删除')),
+            ],
+          ),
+          Semantics(
+            label: '启用第 ${index + 1} 条规则',
+            child: Switch(
+              value: rule.enabled,
+              onChanged: editable
+                  ? (enabled) => _changeRules(
+                      controller,
+                      (rules) => rules[index] = DnsRule(
+                        match: rule.match,
+                        value: rule.value,
+                        target: rule.target,
+                        server: rule.server,
+                        address: rule.address,
+                        backup: rule.backup,
+                        enabled: enabled,
+                      ),
+                    )
+                  : null,
             ),
           ),
         ],
+      ),
+      leading: Semantics(
+        label: '第 ${index + 1} 条规则',
+        child: ReorderableDragStartListener(
+          index: index,
+          enabled: reorderable,
+          child: MouseRegion(
+            cursor: reorderable ? SystemMouseCursors.grab : MouseCursor.defer,
+            child: Tooltip(
+              message: reorderable ? '拖动调整顺序' : '',
+              child: SizedBox(
+                width: 28,
+                height: 48,
+                child: Icon(
+                  Icons.drag_indicator_rounded,
+                  color: reorderable
+                      ? colors.onSurfaceVariant
+                      : theme.disabledColor,
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -475,25 +655,25 @@ class _DnsPageState extends State<DnsPage> {
       if (!mounted) return;
       final applied = controller.settings.dnsOrDefault.rules;
       final rule = result.rule;
-      if (result.error == null &&
-          rule != null &&
-          rule > 0 &&
-          rule <= applied.length) {
-        _verifiedRules[rule - 1] = jsonEncode(applied[rule - 1].toJson());
-      }
+      final error = result.error;
       setState(
-        () => _testResult = [
-          if (result.server case final server?)
-            '服务器：${_probeServerLabel(server, rule, applied)}',
-          if (rule != null) '命中规则：第 $rule 条',
-          if (result.outbound case final outbound?) '出站：$outbound',
-          if (result.addresses.isNotEmpty) result.addresses.join('、'),
-          if (result.error case final error?)
-            _probeMessage(result.stage, error),
-        ].join('\n'),
+        () => _testResult = (
+          fields: [
+            if (result.outbound case final outbound?)
+              ('出口节点', controller.dnsOutboundLabel(outbound)),
+            if (result.server case final server?)
+              ('服务器', _probeServerLabel(server, rule, applied)),
+            if (rule != null) ('命中规则', '第 $rule 条'),
+            if (result.addresses.isNotEmpty)
+              ('解析地址', result.addresses.join('\n')),
+          ],
+          error: error == null ? null : _probeMessage(result.stage, error),
+        ),
       );
     } on Exception catch (error) {
-      if (mounted) setState(() => _testResult = _message(error));
+      if (mounted) {
+        setState(() => _testResult = (fields: [], error: _message(error)));
+      }
     } finally {
       if (mounted) setState(() => _testing = false);
     }
@@ -522,6 +702,12 @@ class _DnsPageState extends State<DnsPage> {
       },
       child: input,
     );
+  }
+
+  Future<void> _save(AppController controller) async {
+    if (!await _applyText(controller) || !mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('DNS 设置已保存')));
   }
 
   Future<bool> _applyText(AppController controller) {
@@ -570,10 +756,7 @@ class _DnsPageState extends State<DnsPage> {
         final current = controller.settings.dnsOrDefault;
         await controller.updateDns(change);
         if (mounted && !identical(current, controller.settings.dnsOrDefault)) {
-          setState(() {
-            _verifiedRules.clear();
-            _testResult = null;
-          });
+          setState(() => _testResult = null);
         }
         return true;
       } catch (error) {
@@ -597,6 +780,80 @@ class _DnsPageState extends State<DnsPage> {
   void _showError(BuildContext context, String message) {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+class _DnsTestDetails extends StatelessWidget {
+  const _DnsTestDetails({required this.result, required this.wide});
+
+  final _DnsTestResult result;
+  final bool wide;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final labelStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final rows = [
+      for (final (name, detail) in result.fields)
+        (
+          Text(name, style: labelStyle),
+          SelectableText(
+            detail,
+            style: name == '出口节点'
+                ? theme.textTheme.titleSmall
+                : theme.textTheme.bodyMedium,
+          ),
+        ),
+    ];
+    return Semantics(
+      liveRegion: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          if (wide && rows.isNotEmpty)
+            Table(
+              columnWidths: const {
+                0: IntrinsicColumnWidth(),
+                1: FlexColumnWidth(),
+              },
+              children: [
+                for (final (index, (label, value)) in rows.indexed)
+                  TableRow(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(end: 16),
+                        child: label,
+                      ),
+                      Padding(
+                        padding: EdgeInsets.only(
+                          bottom: index == rows.length - 1 ? 0 : 8,
+                        ),
+                        child: value,
+                      ),
+                    ],
+                  ),
+              ],
+            )
+          else
+            for (final (label, value) in rows)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 4,
+                children: [label, value],
+              ),
+          if (result.error case final error?)
+            SelectableText(
+              error,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 

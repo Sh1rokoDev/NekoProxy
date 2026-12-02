@@ -51,107 +51,114 @@ class _AdvancedPageState extends State<AdvancedPage> {
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
+    final colors = Theme.of(context).colorScheme;
     return HeaderScaffold(
       title: const Text('运行参数'),
-      body: (headerInset) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(24, headerInset, 24, 24),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: HeaderScaffold.defaultContentWidth,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SectionCard(
-                  title: '自动选择（sing-box urltest）',
-                  icon: Icons.speed_rounded,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        controller: _url,
-                        decoration: const InputDecoration(labelText: '测速 URL'),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _interval,
-                              decoration: const InputDecoration(
-                                labelText: '间隔',
+      bottomActions: [
+        FloatingActionButton.extended(
+          heroTag: null,
+          backgroundColor: colors.secondaryContainer,
+          foregroundColor: colors.onSecondaryContainer,
+          onPressed: () => _preview(controller),
+          icon: const Icon(Icons.code_rounded),
+          label: const Text('查看生成配置'),
+        ),
+        FloatingActionButton.extended(
+          heroTag: null,
+          onPressed: controller.busy ? null : () => _save(controller),
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('保存并应用'),
+        ),
+      ],
+      body: (headerInset) => Builder(
+        builder: (context) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            headerInset,
+            24,
+            24 + MediaQuery.paddingOf(context).bottom,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: HeaderScaffold.defaultContentWidth,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SectionCard(
+                    title: '自动选择（sing-box urltest）',
+                    icon: Icons.speed_rounded,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        TextField(
+                          controller: _url,
+                          decoration: const InputDecoration(
+                            labelText: '测速 URL',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _interval,
+                                decoration: const InputDecoration(
+                                  labelText: '间隔',
+                                ),
                               ),
                             ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: TextField(
-                              controller: _idle,
-                              decoration: const InputDecoration(
-                                labelText: '空闲超时',
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: TextField(
+                                controller: _idle,
+                                decoration: const InputDecoration(
+                                  labelText: '空闲超时',
+                                ),
                               ),
                             ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _tolerance,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: '容差（毫秒）',
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _tolerance,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(labelText: '容差（毫秒）'),
-                      ),
-                      SwitchRow(
-                        title: '切换时中断现有入站连接',
-                        value: _interrupt,
-                        onChanged: (value) =>
-                            setState(() => _interrupt = value),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                SectionCard(
-                  title: '日志',
-                  icon: Icons.receipt_long_outlined,
-                  child: DropdownButtonFormField<String>(
-                    borderRadius: appMenuRadius,
-                    dropdownColor: Theme.of(context).popupMenuTheme.color,
-                    initialValue: _logLevel,
-                    decoration: const InputDecoration(labelText: '日志级别'),
-                    items: const [
-                      DropdownMenuItem(value: 'trace', child: Text('trace')),
-                      DropdownMenuItem(value: 'debug', child: Text('debug')),
-                      DropdownMenuItem(value: 'info', child: Text('info')),
-                      DropdownMenuItem(value: 'warn', child: Text('warn')),
-                      DropdownMenuItem(value: 'error', child: Text('error')),
-                    ],
-                    onChanged: (value) =>
-                        setState(() => _logLevel = value ?? _logLevel),
-                  ),
-                ),
-                const SizedBox(height: 20),
-                OverflowBar(
-                  alignment: MainAxisAlignment.end,
-                  overflowAlignment: OverflowBarAlignment.end,
-                  spacing: 12,
-                  overflowSpacing: 8,
-                  children: [
-                    FilledButton.icon(
-                      onPressed: controller.busy
-                          ? null
-                          : () => _save(controller),
-                      icon: const Icon(Icons.save_outlined),
-                      label: const Text('保存并应用'),
+                        ),
+                        SwitchRow(
+                          title: '切换时中断现有入站连接',
+                          value: _interrupt,
+                          onChanged: (value) =>
+                              setState(() => _interrupt = value),
+                        ),
+                      ],
                     ),
-                    OutlinedButton.icon(
-                      onPressed: () => _preview(controller),
-                      icon: const Icon(Icons.code_rounded),
-                      label: const Text('查看生成配置'),
+                  ),
+                  const SizedBox(height: 16),
+                  SectionCard(
+                    title: '日志',
+                    icon: Icons.receipt_long_outlined,
+                    child: DropdownButtonFormField<String>(
+                      borderRadius: appMenuRadius,
+                      dropdownColor: Theme.of(context).popupMenuTheme.color,
+                      initialValue: _logLevel,
+                      decoration: const InputDecoration(labelText: '日志级别'),
+                      items: const [
+                        DropdownMenuItem(value: 'trace', child: Text('trace')),
+                        DropdownMenuItem(value: 'debug', child: Text('debug')),
+                        DropdownMenuItem(value: 'info', child: Text('info')),
+                        DropdownMenuItem(value: 'warn', child: Text('warn')),
+                        DropdownMenuItem(value: 'error', child: Text('error')),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _logLevel = value ?? _logLevel),
                     ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),

@@ -15,6 +15,7 @@ import (
 	"github.com/sagernet/sing-box/adapter/outbound"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/protocol/group"
 	"github.com/sagernet/sing-box/route/rule"
 	"github.com/sagernet/sing/common/bufio"
 	M "github.com/sagernet/sing/common/metadata"
@@ -134,7 +135,7 @@ func (d *dnsDialOutbound) dial(ctx context.Context, network string, port uint16,
 			return nil, errors.New("DNS outbound is unavailable")
 		}
 		if trace != nil {
-			trace.setOutbound(d.opts.Outbound)
+			trace.setOutbound(group.RealTag(next, network))
 		}
 		return next.DialContext(ctx, network, destination)
 	}

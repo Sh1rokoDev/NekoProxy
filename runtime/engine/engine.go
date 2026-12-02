@@ -91,6 +91,7 @@ type Engine struct {
 	lastError   string
 	inboundPort int
 	serverByTag map[string]probeServer
+	dnsByTag    map[string]option.DNSServerOptions
 	ctx         context.Context
 }
 
@@ -187,6 +188,12 @@ func (e *Engine) StartWithPlatform(configData []byte, platform adapter.PlatformI
 	e.lastError = ""
 	e.inboundPort = findMixedPort(options.Inbounds)
 	e.serverByTag = serverByTag
+	e.dnsByTag = make(map[string]option.DNSServerOptions)
+	if options.DNS != nil {
+		for _, server := range options.DNS.Servers {
+			e.dnsByTag[server.Tag] = server
+		}
+	}
 	e.ctx = ctx
 	return nil
 }
@@ -249,6 +256,7 @@ func (e *Engine) closeLocked() error {
 	scope := e.scope
 	traffic := e.traffic
 	e.instance = nil
+	e.dnsByTag = nil
 	e.traffic = nil
 	e.ruleIndices = nil
 	e.scope = nil

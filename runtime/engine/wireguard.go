@@ -114,6 +114,9 @@ func (r *wireGuardRoute) DialContext(ctx context.Context, network string, dest M
 		var conn net.Conn
 		conn, err = target.DialContext(ctx, network, M.SocksaddrFrom(address, dest.Port))
 		if err == nil {
+			if trace := probeTraceFrom(ctx); trace != nil {
+				trace.recordDetour(r.Tag(), target.Tag())
+			}
 			return conn, nil
 		}
 		if ctx.Err() != nil {
@@ -140,6 +143,9 @@ func (r *wireGuardRoute) ListenPacketWithDestination(ctx context.Context, dest M
 	conn, err := target.ListenPacket(ctx, M.SocksaddrFrom(address, dest.Port))
 	if err != nil {
 		return nil, netip.Addr{}, err
+	}
+	if trace := probeTraceFrom(ctx); trace != nil {
+		trace.recordDetour(r.Tag(), target.Tag())
 	}
 	return &wireGuardPacketConn{PacketConn: conn, route: r, covered: covered}, address, nil
 }

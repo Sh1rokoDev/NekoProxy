@@ -16,7 +16,10 @@ import (
 	"time"
 
 	mdns "github.com/miekg/dns"
+	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing-box/protocol/group"
+	"github.com/sagernet/sing/service"
 )
 
 func TestDNSUpstreamUsesRouter(t *testing.T) {
@@ -67,7 +70,7 @@ func TestDNSUpstreamUsesRouter(t *testing.T) {
 					"domain":  []string{"resolver.fixture"},
 					"port":    []int{port},
 					"network": []string{network},
-					"action":  "route", "outbound": "selected",
+					"action":  "route", "outbound": "proxy",
 				}
 				if mode == "block" {
 					action["action"] = "reject"
@@ -93,6 +96,8 @@ func TestDNSUpstreamUsesRouter(t *testing.T) {
 					"outbounds": []map[string]any{
 						{"type": "direct", "tag": "fallback"},
 						{"type": "direct", "tag": "selected"},
+						{"type": "direct", "tag": "initial"},
+						{"type": "selector", "tag": "proxy", "outbounds": []string{"initial", "selected"}},
 						{"type": dnsDialType, "tag": "dns-dial", "route": true, "host": "resolver.fixture", "address": address},
 					},
 				})
@@ -104,6 +109,16 @@ func TestDNSUpstreamUsesRouter(t *testing.T) {
 					t.Fatal(err)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if mode == "route" {
+					router := service.FromContext[adapter.DNSRouter](engine.ctx)
+					if _, err := router.Lookup(ctx, "warm.fixture", adapter.DNSQueryOptions{}); err != nil {
+						t.Fatal(err)
+					}
+					outbound, _ := engine.instance.Outbound().Outbound("proxy")
+					if !outbound.(*group.Selector).SelectOutbound("selected") {
+						t.Fatal("could not switch proxy nodes")
+					}
+				}
 				result := engine.ProbeDNS(ctx, host, "")
 				cancel()
 				if err := engine.Close(); err != nil {
@@ -230,10 +245,14 @@ func TestDNSColdStartDoHKeepsHostnameAndUsesIndependentBootstrap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bootstrapQueries.Store(0)
 		if err := engine.Start(cfg); err != nil {
 			t.Fatal(err)
 		}
+		router := service.FromContext[adapter.DNSRouter](engine.ctx)
+		if _, err := router.Lookup(context.Background(), "warm.fixture", adapter.DNSQueryOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		bootstrapQueries.Store(0)
 		result := engine.ProbeDNS(context.Background(), "health.fixture", testAddress)
 		usedBootstrap := bootstrapQueries.Load() > 0
 		if pinned {

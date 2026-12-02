@@ -1360,6 +1360,23 @@ class AppController extends ChangeNotifier {
       !busy &&
       (running || (!snapshot.useCustomConfig && !testingNodes));
 
+  String dnsOutboundLabel(String tag) {
+    final liveName = _connectionNodeNames[tag];
+    if (liveName != null) return liveName;
+    if (dnsSettingsManaged) {
+      for (final node in snapshot.allNodes) {
+        if (ConfigCompiler.nodeTag(node) == tag && node.name.isNotEmpty) {
+          return node.name;
+        }
+      }
+    }
+    return switch (tag) {
+      ConfigCompiler.directTag || ConfigCompiler.physicalTag => '直连',
+      ConfigCompiler.wireGuardTag => activeWireGuard?.name ?? 'WireGuard',
+      _ => tag,
+    };
+  }
+
   Future<void> updateDns(DnsSettings Function(DnsSettings) change) async {
     if (_appearanceSave case final save?) await save.future;
     _checkDnsApply();

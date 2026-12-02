@@ -130,7 +130,7 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	get("direct", "10.67.0.1:"+serverPort, "via peer")
 	get("direct", "wireguard.test:"+serverPort, "via peer")
 	get("proxy", "192.0.2.1:80", "via proxy")
-	if result := client.ProbeDNS(context.Background(), "wireguard.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "10.67.0.1" || result.Rule != 1 || result.Outbound != "direct" {
+	if result := client.ProbeDNS(context.Background(), "wireguard.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "10.67.0.1" || result.Rule != 1 || result.Outbound != "wg" {
 		t.Fatalf("routed DNS did not use the WireGuard peer: %+v", result)
 	}
 	probe := func(destination string) map[string]any {

@@ -831,6 +831,16 @@ class ConfigCompiler {
           wireGuardBootstrapTag,
         }.contains(server['tag']),
       );
+      final index = servers.indexWhere(
+        (server) => server['tag'] == 'dns-direct',
+      );
+      final transport = servers[index];
+      servers[index] = {
+        'tag': 'dns-direct',
+        'type': 'neko-dns-observed',
+        'server': 'dns-direct-transport',
+      };
+      servers.add({...transport, 'tag': 'dns-direct-transport'});
       dns.remove('rules');
       dns['final'] = 'dns-direct';
       // DNS must not advertise a family which this tunnel cannot carry.

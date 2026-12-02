@@ -76,27 +76,33 @@ class _ConfigPageState extends State<ConfigPage> {
           onChanged: _saving ? null : (value) => setState(() => _mode = value),
         ),
       ],
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'save-advanced-config',
-        onPressed: controller.busy || _saving ? null : () => _save(controller),
-        icon: const Icon(Icons.save_outlined),
-        label: const Text('保存并应用'),
-      ),
+      bottomActions: [
+        FloatingActionButton.extended(
+          heroTag: null,
+          onPressed: controller.busy || _saving
+              ? null
+              : () => _save(controller),
+          icon: const Icon(Icons.save_outlined),
+          label: const Text('保存并应用'),
+        ),
+      ],
       maxContentWidth: 980,
       scrollsBehindHeader: false,
-      body: (_) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          24,
-          16,
-          24,
-          88 + MediaQuery.paddingOf(context).bottom,
-        ),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 980),
-            child: _mode == AdvancedConfigMode.off
-                ? const Text('使用应用生成的配置')
-                : _buildEditor(controller, editor, isCustom: isCustom),
+      body: (_) => Builder(
+        builder: (context) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            24,
+            16,
+            24,
+            8 + MediaQuery.paddingOf(context).bottom,
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 980),
+              child: _mode == AdvancedConfigMode.off
+                  ? const Text('使用应用生成的配置')
+                  : _buildEditor(controller, editor, isCustom: isCustom),
+            ),
           ),
         ),
       ),

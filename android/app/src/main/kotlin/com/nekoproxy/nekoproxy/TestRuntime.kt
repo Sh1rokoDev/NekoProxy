@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A short-lived sing-box instance used only for latency tests while no VPN is
+ * A short-lived sing-box instance used for latency and DNS tests while no VPN is
  * active. The generated configuration has no TUN or inbound, so this engine
  * cannot change device routing.
  */
@@ -47,6 +47,11 @@ object TestRuntime {
 
     fun stopAsync() {
         Thread({ runCatching { stop() } }, "nekoproxy-test-stop").start()
+    }
+
+    fun probeDns(host: String, url: String): Map<String, Any?> {
+        val current = engine ?: return mapOf("stage" to "runtime", "error" to "核心未运行")
+        return jsonToMap(JSONObject(current.probeDNS(host, url)))
     }
 
     fun test(tags: List<String>, url: String): Map<String, Any?> {

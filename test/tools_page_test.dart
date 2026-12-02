@@ -3,14 +3,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nekoproxy/app/app.dart';
 import 'package:nekoproxy/app/app_scope.dart';
-import 'package:nekoproxy/app/sliding_segmented_control.dart';
+import 'package:nekoproxy/app/widgets.dart';
 import 'package:nekoproxy/data/app_storage.dart';
 import 'package:nekoproxy/domain/models.dart';
+import 'package:nekoproxy/features/tools/dns_page.dart';
 import 'package:nekoproxy/features/tools/tools_page.dart';
 import 'package:nekoproxy/runtime/android_runtime.dart';
+import 'package:nekoproxy/runtime/runtime_client.dart';
 import 'package:nekoproxy/state/app_controller.dart';
 
 void main() {
+  testWidgets('DNS 设置即时保存，断开时也可查询', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1024, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final storage = _MemoryStorage(AppPaths.forDirectory('.'));
+    final controller = _DnsController()..storage = storage;
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      AppScope(
+        controller: controller,
+        child: const MaterialApp(home: DnsPage()),
+      ),
+    );
+    final row = find.widgetWithText(SwitchRow, 'DNS 遵循路由');
+    expect(tester.widget<SwitchRow>(row).value, isFalse);
+    await tester.tap(find.descendant(of: row, matching: find.byType(Switch)));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchRow>(row).value, isTrue);
+    expect(
+      storage.saved?.settings.dnsOrDefault.upstreamRouting,
+      DnsUpstreamRouting.followRules,
+    );
+    final textFields = find.byType(TextField);
+    await tester.enterText(textFields.first, '192.0.2.53');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(storage.saved?.settings.dnsOrDefault.directServer, '192.0.2.53');
+    await tester.enterText(textFields.at(1), '192.0.2.54');
+    await tester.tap(textFields.first);
+    await tester.pumpAndSettle();
+    expect(storage.saved?.settings.dnsOrDefault.proxyServer, '192.0.2.54');
+    expect(find.text('保存并应用'), findsNothing);
+    final query = find.widgetWithText(OutlinedButton, '查询');
+    await tester.ensureVisible(query);
+    await tester.enterText(textFields.last, 'probe.example');
+    await tester.tap(query);
+    await tester.pumpAndSettle();
+    expect(controller.queriedHost, 'probe.example');
+    expect(find.text('192.0.2.10'), findsOneWidget);
+    expect(find.text('沿用原设置'), findsNothing);
+    expect(find.text('统一直连'), findsNothing);
+  });
+
   test('旧设置和无效的界面缩放使用默认值，合法档位可以往返保存', () {
     expect(AppSettings.fromJson({}).uiScalePercent, 100);
     for (final value in [0, 126, 101, '115']) {
@@ -198,6 +244,18 @@ void main() {
 class _AndroidController extends AppController {
   @override
   bool get isAndroid => true;
+}
+
+class _DnsController extends _NonAndroidController {
+  String? queriedHost;
+
+  @override
+  Future<DnsProbeResult> testDns(String host) async {
+    queriedHost = host;
+    return DnsProbeResult.fromJson({
+      'ips': ['192.0.2.10'],
+    });
+  }
 }
 
 class _NonAndroidController extends AppController {

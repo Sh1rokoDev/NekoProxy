@@ -290,10 +290,13 @@ class ConfigCompiler {
     Map<String, String>? ruleSetPaths,
     String? logPath,
     bool testOnly = false,
+    bool dnsProbeOnly = false,
     List<String> systemDnsServers = const [],
-    bool legacyUsesSystemDns = true,
   }) {
     if (snapshot.useCustomConfig) {
+      if (dnsProbeOnly) {
+        throw const ConfigCompileException('请先连接完整自定义配置再查询 DNS。');
+      }
       if (testOnly) {
         throw const ConfigCompileException('完整自定义配置无法映射节点标签，未连接时不能测速，请先连接。');
       }
@@ -332,22 +335,26 @@ class ConfigCompiler {
     }
 
     final nodes = _generatedNodes(snapshot).toList();
-    if (nodes.isEmpty && !wireGuardOnly) {
+    if (nodes.isEmpty && !wireGuardOnly && !dnsProbeOnly) {
       throw const ConfigCompileException('没有可用的节点，请先导入订阅或节点。');
     }
 
     final warnings = <String>[];
     final settings = snapshot.settings;
-    final useTun = target == CompileTarget.android
-        ? settings.vpnEnabled
-        : settings.tunEnabled;
+    final useTun =
+        !dnsProbeOnly &&
+        (target == CompileTarget.android
+            ? settings.vpnEnabled
+            : settings.tunEnabled);
     final selectionAuto = settings.selectionMode == SelectionMode.auto;
     final autoNodes = autoCandidates(nodes, snapshot.subscriptions).toList();
     final useAuto = selectionAuto && autoNodes.isNotEmpty;
     if (selectionAuto && autoNodes.isEmpty) {
       warnings.add('自动选择没有候选节点，已暂时使用手动选择。');
     }
-    final proxyGroupTag = useAuto ? autoTag : proxyTag;
+    final proxyGroupTag = nodes.isEmpty
+        ? directTag
+        : (useAuto ? autoTag : proxyTag);
 
     // IDs are already unique, and nodeTag maps each ID to a unique tag.
     final nodeTags = {for (final node in nodes) node.id: nodeTag(node)};
@@ -370,7 +377,7 @@ class ConfigCompiler {
       },
     ];
 
-    if (!wireGuardOnly) {
+    if (!wireGuardOnly && nodes.isNotEmpty) {
       outbounds.add({
         'type': 'selector',
         'tag': proxyTag,
@@ -416,7 +423,6 @@ class ConfigCompiler {
     }
 
     final systemDns = _systemDnsAddress(systemDnsServers);
-    final legacySystemDns = legacyUsesSystemDns ? systemDns : null;
     final availableRuleSets =
         ruleSetPaths ??
         {
@@ -427,22 +433,14 @@ class ConfigCompiler {
         ? snapshot.activeRuleSetTags(availableRuleSets.containsKey)
         : const <String>{};
     final dns = testOnly
-        ? _buildTestDns(snapshot, warnings, legacySystemDns)
-        : _buildDns(
-            snapshot,
-            target,
-            useTun,
-            proxyGroupTag,
-            warnings,
-            legacySystemDns,
-            activeRuleSets,
-          );
+        ? _buildTestDns(snapshot, warnings, systemDns)
+        : _buildDns(snapshot, target, useTun, activeRuleSets);
     final editableRules = <int, RoutingRule>{};
     final route = testOnly
         ? <String, dynamic>{
             'final': proxyTag,
             'default_domain_resolver': {
-              'server': legacySystemDns == null ? 'dns-direct' : systemTag,
+              'server': systemDns == null ? 'dns-direct' : systemTag,
             },
           }
         : _buildRoute(
@@ -456,15 +454,16 @@ class ConfigCompiler {
             warnings,
             availableRuleSets,
             activeRuleSets,
-            legacySystemDns,
             editableRules,
           );
     final inbounds = <Map<String, dynamic>>[
-      if (!testOnly) _buildMixedInbound(snapshot, target),
+      if (!testOnly && !dnsProbeOnly) _buildMixedInbound(snapshot, target),
       if (!testOnly && useTun) _buildTunInbound(snapshot, target, warnings),
     ];
     final effectiveInbounds =
-        !testOnly && snapshot.advancedJson.containsKey('inbounds')
+        !testOnly &&
+            !dnsProbeOnly &&
+            snapshot.advancedJson.containsKey('inbounds')
         ? snapshot.advancedJson['inbounds']
         : inbounds;
     // VpnService protects Android sockets when a TUN is active. Without a
@@ -474,7 +473,7 @@ class ConfigCompiler {
         _hasTunInbound(effectiveInbounds);
 
     final config = <String, dynamic>{
-      'log': testOnly
+      'log': testOnly || dnsProbeOnly
           ? {'level': 'warn'}
           : {
               'level': settings.advancedOrDefault.logLevel,
@@ -485,7 +484,7 @@ class ConfigCompiler {
       'inbounds': inbounds,
       'outbounds': outbounds,
       'route': route,
-      if (!testOnly)
+      if (!testOnly && !dnsProbeOnly)
         'experimental': {
           'cache_file': {'enabled': true, 'path': cachePath},
         },
@@ -512,10 +511,8 @@ class ConfigCompiler {
         _applyDnsSettings(
           snapshot,
           dns,
-          route,
           outbounds,
           nodeTags,
-          proxyGroupTag,
           systemDns,
           wireGuard,
           testOnly: testOnly,
@@ -531,10 +528,24 @@ class ConfigCompiler {
     final generatedRules = route['rules'];
 
     if (!testOnly && snapshot.advancedJson.isNotEmpty) {
-      _deepMerge(config, snapshot.advancedJson, warnings);
+      _deepMerge(
+        config,
+        dnsProbeOnly
+            ? {
+                for (final entry in snapshot.advancedJson.entries)
+                  if (const {
+                    'dns',
+                    'route',
+                    'outbounds',
+                    'endpoints',
+                    'http_clients',
+                  }.contains(entry.key))
+                    entry.key: entry.value,
+              }
+            : snapshot.advancedJson,
+        warnings,
+      );
     }
-    _protectDnsDialers(config, outbounds, dns);
-
     _validateDesktopProxy(config, target);
     final violations = ConfigPolicy.validate(config);
     if (violations.isNotEmpty) {
@@ -543,6 +554,7 @@ class ConfigCompiler {
         violations: violations,
       );
     }
+    _protectDnsDialers(config, outbounds, dns);
 
     final effectiveRoute = config['route'];
     return CompiledConfig(
@@ -603,7 +615,6 @@ class ConfigCompiler {
         [],
         paths,
         snapshot.activeRuleSetTags(paths.containsKey),
-        null,
         editable,
       );
       final generated = route['rules'];
@@ -869,45 +880,38 @@ class ConfigCompiler {
   static void _applyDnsSettings(
     AppSnapshot snapshot,
     Map<String, dynamic> dns,
-    Map<String, dynamic> route,
     List<Map<String, dynamic>> outbounds,
     Map<String, String> nodeTags,
-    String proxyGroupTag,
     String? systemDns,
     WireGuardConfig? wireGuard, {
     required bool allowTunnelIpv6,
     required bool testOnly,
   }) {
     final settings = snapshot.settings.dnsOrDefault;
+    // Latency probes keep their lightweight platform resolver unless the user
+    // explicitly configures a bootstrap server or backup for node lookups.
+    if (testOnly &&
+        settings.bootstrapServerOverride.isEmpty &&
+        settings.nodeBootstrapServer.isEmpty &&
+        settings.bootstrapBackup.isEmpty &&
+        settings.nodeBootstrapBackup.isEmpty) {
+      return;
+    }
     final activeRules =
         !testOnly &&
             snapshot.settings.splitMode == SplitMode.rule &&
             settings.dnsRouting
         ? settings.rules.indexed.where((entry) => entry.$2.enabled)
         : const <(int, DnsRule)>[];
-    final legacy = settings.upstreamRouting == DnsUpstreamRouting.legacy;
-    final explicit =
-        !legacy ||
-        settings.directAddress.isNotEmpty ||
-        settings.proxyAddress.isNotEmpty ||
-        settings.bootstrapServerOverride.isNotEmpty ||
-        settings.nodeBootstrapServer.isNotEmpty ||
-        settings.bootstrapBackup.isNotEmpty ||
-        settings.nodeBootstrapBackup.isNotEmpty ||
-        settings.directBackup.isNotEmpty ||
-        settings.proxyBackup.isNotEmpty ||
-        settings.useConfiguredDirect;
-    final useCustom = activeRules.any(
-      (entry) => entry.$2.target == DnsTarget.custom,
-    );
-    if (!explicit && activeRules.isEmpty) return;
 
     final servers = (dns['servers'] as List).cast<Map<String, dynamic>>();
-    final fullTunnel = outbounds.any(
-      (item) => item['tag'] == directTag && item['block_uncovered'] == true,
+    final restrictedTunnel = outbounds.any(
+      (item) =>
+          item['tag'] == directTag &&
+          (item['block_uncovered'] == true || item['protect_windows'] == true),
     );
     var bootstrapStrategy = 'prefer_ipv4';
-    if (fullTunnel && wireGuard != null) {
+    if (restrictedTunnel && wireGuard != null) {
       final addresses = wireGuard.options['address'] as List<String>;
       final ipv4 =
           addresses.any((value) => !value.contains(':')) &&
@@ -924,7 +928,6 @@ class ConfigCompiler {
 
     String addDialer(
       String tag, {
-      required String next,
       required String pin,
       required String host,
       String? resolver,
@@ -934,7 +937,7 @@ class ConfigCompiler {
       outbounds.add({
         'type': dnsDialType,
         'tag': dialTag,
-        if (!follow) 'outbound': next,
+        if (!follow) 'outbound': directTag,
         if (follow) 'route': true,
         if (pin.isNotEmpty) 'address': pin,
         if (host.isNotEmpty) 'host': host,
@@ -955,7 +958,7 @@ class ConfigCompiler {
           tag,
           pin.isEmpty
               ? directTag
-              : addDialer(tag, next: directTag, pin: pin, host: endpoint.host),
+              : addDialer(tag, pin: pin, host: endpoint.host),
         ),
       );
     }
@@ -979,41 +982,48 @@ class ConfigCompiler {
       });
     }
 
-    if (explicit || useCustom) {
-      if (settings.bootstrapServerOverride.isNotEmpty) {
-        addBootstrap(
-          dnsUpstreamBootstrap,
-          settings.bootstrapServerOverride,
-          settings.bootstrapAddress,
-        );
-      } else if (wireGuard != null && wireGuard.dns.isNotEmpty) {
-        servers.add({
-          'tag': dnsUpstreamBootstrap,
-          'type': 'neko-wireguard-dns',
-          'servers': wireGuard.dns,
-          'detour': directTag,
-        });
-      } else if (systemDns != null && !fullTunnel) {
-        addBootstrap(dnsUpstreamBootstrap, systemDns, '');
-      }
-      if (settings.nodeBootstrapServer.isNotEmpty) {
-        addBootstrap(
-          dnsNodeBootstrap,
-          settings.nodeBootstrapServer,
-          settings.nodeBootstrapAddress,
-        );
-      }
-      setBootstrapBackup(dnsUpstreamBootstrap, settings.bootstrapBackup);
-      setBootstrapBackup(
+    if (settings.bootstrapServerOverride.isNotEmpty) {
+      addBootstrap(
+        dnsUpstreamBootstrap,
+        settings.bootstrapServerOverride,
+        settings.bootstrapAddress,
+      );
+    } else if (wireGuard != null && wireGuard.dns.isNotEmpty) {
+      servers.add({
+        'tag': dnsUpstreamBootstrap,
+        'type': 'neko-wireguard-dns',
+        'servers': wireGuard.dns,
+        'detour': directTag,
+      });
+    } else if (!restrictedTunnel) {
+      addBootstrap(
+        dnsUpstreamBootstrap,
+        systemDns ?? DnsSettings.bootstrapServer,
+        '',
+      );
+    } else if (wireGuard != null &&
+        subtractRoutePrefixes([
+          '${DnsSettings.bootstrapServer}/32',
+        ], wireGuard.allowedIps).isEmpty) {
+      addBootstrap(dnsUpstreamBootstrap, DnsSettings.bootstrapServer, '');
+    }
+    if (settings.nodeBootstrapServer.isNotEmpty) {
+      addBootstrap(
         dnsNodeBootstrap,
-        settings.nodeBootstrapBackup,
-        inherit:
-            settings.nodeBootstrapServer.isEmpty &&
-                servers.any((entry) => entry['tag'] == dnsUpstreamBootstrap)
-            ? dnsUpstreamBootstrap
-            : null,
+        settings.nodeBootstrapServer,
+        settings.nodeBootstrapAddress,
       );
     }
+    setBootstrapBackup(dnsUpstreamBootstrap, settings.bootstrapBackup);
+    setBootstrapBackup(
+      dnsNodeBootstrap,
+      settings.nodeBootstrapBackup,
+      inherit:
+          settings.nodeBootstrapServer.isEmpty &&
+              servers.any((entry) => entry['tag'] == dnsUpstreamBootstrap)
+          ? dnsUpstreamBootstrap
+          : null,
+    );
     final hasBootstrap = servers.any(
       (server) => server['tag'] == dnsUpstreamBootstrap,
     );
@@ -1023,30 +1033,22 @@ class ConfigCompiler {
         : hasBootstrap
         ? dnsUpstreamBootstrap
         : null;
-    if (explicit) {
-      for (final outbound in outbounds) {
-        if (!nodeTags.containsValue(outbound['tag'])) continue;
-        final host = outbound['server'];
-        if (host is! String || InternetAddress.tryParse(host) != null) continue;
-        if (nodeResolver == null) {
-          throw const FormatException('代理节点使用域名，请配置可用的代理节点域名解析服务器');
-        }
-        outbound['domain_resolver'] = {
-          'server': nodeResolver,
-          'strategy': bootstrapStrategy,
-        };
+    for (final outbound in outbounds) {
+      if (!nodeTags.containsValue(outbound['tag'])) continue;
+      final host = outbound['server'];
+      if (host is! String || InternetAddress.tryParse(host) != null) continue;
+      if (nodeResolver == null) {
+        throw const FormatException('代理节点使用域名，请配置可用的代理节点域名解析服务器');
       }
-      route['default_domain_resolver'] = {'server': 'dns-direct'};
+      outbound['domain_resolver'] = {
+        'server': nodeResolver,
+        'strategy': bootstrapStrategy,
+      };
     }
     if (testOnly) return;
     final rules = (dns['rules'] as List).cast<Map<String, dynamic>>();
 
-    Map<String, dynamic> server(
-      String tag,
-      String value,
-      String address,
-      String next,
-    ) {
+    Map<String, dynamic> server(String tag, String value, String address) {
       var endpoint = DnsEndpoint.parse(value);
       final pin = dnsPinnedAddress(address);
       final follow = settings.upstreamRouting == DnsUpstreamRouting.followRules;
@@ -1058,25 +1060,18 @@ class ConfigCompiler {
             'servers': wireGuard.dns,
             'search_domains': wireGuard.searchDomains,
             'detour': follow
-                ? addDialer(tag, next: next, pin: '', host: '', follow: true)
-                : next,
+                ? addDialer(tag, pin: '', host: '', follow: true)
+                : directTag,
           };
         }
-        if (systemDns == null || fullTunnel) {
+        if (systemDns == null || restrictedTunnel) {
           throw const FormatException('当前没有符合出站约束的系统 DNS，请填写明确的 DNS 地址');
         }
         endpoint = DnsEndpoint.parse(systemDns);
       }
       String? resolver;
       if (endpoint.needsResolution && pin.isEmpty) {
-        final preset =
-            value == DnsSettings.defaultDirectServer ||
-            value == DnsSettings.defaultProxyServer;
-        resolver = hasBootstrap
-            ? dnsUpstreamBootstrap
-            : legacy && preset
-            ? bootstrapTag
-            : null;
+        resolver = hasBootstrap ? dnsUpstreamBootstrap : null;
         if (resolver == null) {
           throw const FormatException('请配置 DNS 服务器域名解析，或为上游填写连接 IP');
         }
@@ -1085,7 +1080,6 @@ class ConfigCompiler {
         tag,
         addDialer(
           tag,
-          next: next,
           pin: pin,
           host: endpoint.host,
           resolver: resolver,
@@ -1095,36 +1089,25 @@ class ConfigCompiler {
     }
 
     final backups = <String, Map<String, dynamic>>{};
-    if (explicit) {
-      for (final (tag, value, pin, backup, next) in [
-        (
-          'dns-direct',
-          settings.directServer,
-          settings.directAddress,
-          settings.directBackup,
-          directTag,
-        ),
-        (
-          'dns-proxy',
-          settings.proxyServer,
-          settings.proxyAddress,
-          settings.proxyBackup,
-          legacy ? proxyGroupTag : directTag,
-        ),
-      ]) {
-        if (backup.isNotEmpty) {
-          backups[tag] = server('$tag-fallback', backup, '', next);
-        }
-        if (tag == 'dns-direct' &&
-            legacy &&
-            wireGuard?.dns.isNotEmpty == true &&
-            !settings.useConfiguredDirect &&
-            pin.isEmpty) {
-          continue;
-        }
-        final old = servers.indexWhere((item) => item['tag'] == tag);
-        servers[old] = server(tag, value, pin, next);
+    for (final (tag, value, pin, backup) in [
+      (
+        'dns-direct',
+        settings.directServer,
+        settings.directAddress,
+        settings.directBackup,
+      ),
+      (
+        'dns-proxy',
+        settings.proxyServer,
+        settings.proxyAddress,
+        settings.proxyBackup,
+      ),
+    ]) {
+      if (backup.isNotEmpty) {
+        backups[tag] = server('$tag-fallback', backup, '');
       }
+      servers.removeWhere((entry) => entry['tag'] == tag);
+      servers.add(server(tag, value, pin));
     }
     final customTags = <(String, String, String), String>{};
     final compiledRules = <Map<String, dynamic>>[];
@@ -1138,14 +1121,9 @@ class ConfigCompiler {
           (rule.server.trim(), rule.address.trim(), rule.backup.trim()),
           () {
             final tag = 'dns-custom-${customTags.length + 1}';
-            servers.add(server(tag, rule.server, rule.address, directTag));
+            servers.add(server(tag, rule.server, rule.address));
             if (rule.backup.isNotEmpty) {
-              backups[tag] = server(
-                '$tag-fallback',
-                rule.backup,
-                '',
-                directTag,
-              );
+              backups[tag] = server('$tag-fallback', rule.backup, '');
             }
             return tag;
           },
@@ -1197,7 +1175,7 @@ class ConfigCompiler {
         )) {
       return;
     }
-    final outbounds = config['outbounds'];
+    var outbounds = config['outbounds'];
     final dns = config['dns'];
     final route = config['route'];
     if (outbounds is! List || dns is! Map || route is! Map) {
@@ -1212,6 +1190,20 @@ class ConfigCompiler {
         .map((entry) => entry['tag'])
         .toSet();
     final servers = (dns['servers'] as List?)?.whereType<Map>().toList() ?? [];
+    if (!identical(outbounds, generated)) {
+      // An advanced outbound list can replace proxy groups while retaining DNS.
+      // Keep the generated dialers still referenced by those DNS transports.
+      final detours = servers.map((entry) => entry['detour']).toSet();
+      final missingDialers = generated.where(
+        (entry) =>
+            entry['type'] == dnsDialType &&
+            detours.contains(entry['tag']) &&
+            !outboundTags.contains(entry['tag']),
+      );
+      outbounds = [...outbounds, ...missingDialers];
+      config['outbounds'] = outbounds;
+      outboundTags.addAll(missingDialers.map((entry) => entry['tag']));
+    }
     final tags = servers.map((entry) => entry['tag']).toSet();
     final dnsRules = (dns['rules'] as List?)?.whereType<Map>() ?? const [];
     if ((dns['final'] != null && !tags.contains(dns['final'])) ||
@@ -1241,7 +1233,12 @@ class ConfigCompiler {
       throw const ConfigCompileException('DNS 配置引用了不存在的服务器或出站，请检查高级 JSON');
     }
     final rules = route['rules'];
-    if (rules is! List) return;
+    if (rules is! List ||
+        !outbounds.whereType<Map>().any(
+          (entry) => entry['type'] == dnsDialType && entry['route'] == true,
+        )) {
+      return;
+    }
     for (var index = 0; index < rules.length; index++) {
       final rule = rules[index];
       if (rule is! Map ||
@@ -1415,38 +1412,10 @@ class ConfigCompiler {
     AppSnapshot snapshot,
     CompileTarget target,
     bool useTun,
-    String proxyGroupTag,
-    List<String> warnings,
-    String? systemDns,
     Set<String> activeRuleSets,
   ) {
     final dns = snapshot.settings.dnsOrDefault;
     final mode = snapshot.settings.splitMode;
-    final servers = <Map<String, dynamic>>[
-      _bootstrapServer(),
-      if (systemDns != null) _systemServer(systemDns),
-    ];
-
-    final directServer = _dnsServer(
-      tag: 'dns-direct',
-      value: dns.directServer,
-      detour: directTag,
-      resolver: bootstrapTag,
-      warnings: warnings,
-    );
-    final proxyServer = _dnsServer(
-      tag: 'dns-proxy',
-      value: dns.proxyServer,
-      detour: proxyGroupTag,
-      resolver: 'dns-direct',
-      warnings: warnings,
-    );
-    servers.add(directServer);
-    if (dns.proxyServer != dns.directServer) {
-      servers.add(proxyServer);
-    } else {
-      servers.add({...proxyServer, 'tag': 'dns-proxy'});
-    }
 
     final rules = <Map<String, dynamic>>[];
     if (mode == SplitMode.rule &&
@@ -1468,7 +1437,7 @@ class ConfigCompiler {
         ? 'ipv4_only'
         : dns.strategy;
     return {
-      'servers': servers,
+      'servers': <Map<String, dynamic>>[],
       'rules': rules,
       'final': finalServer,
       'strategy': strategy,
@@ -1563,7 +1532,6 @@ class ConfigCompiler {
     List<String> warnings,
     Map<String, String> ruleSetPaths,
     Set<String> activeRuleSets,
-    String? systemDns,
     Map<int, RoutingRule> editableRules,
   ) {
     final settings = snapshot.settings;
@@ -1615,9 +1583,7 @@ class ConfigCompiler {
       'rules': rules,
       'final': finalOutbound,
       if (needsProcess) 'find_process': true,
-      'default_domain_resolver': {
-        'server': systemDns == null ? 'dns-direct' : systemTag,
-      },
+      'default_domain_resolver': {'server': 'dns-direct'},
       if (activeRuleSets.isNotEmpty)
         'rule_set': [
           for (final tag in {...builtInRuleSetTags, ...activeRuleSets})

@@ -250,7 +250,7 @@ void main() {
     expect(proxy.port, isNull);
   });
 
-  test('DNS 验证和写盘失败均恢复旧连接，离线草稿只试用一次', () async {
+  test('DNS 在线应用失败恢复原连接，离线修改直接保存', () async {
     final storage = _MemoryStorage();
     final core = _FakeCore();
     final controller = _ConfigApplyController()
@@ -294,7 +294,7 @@ void main() {
 
     Future<void> edit() =>
         controller.updateDns((dns) => dns..proxyServer = '192.0.2.55');
-    core.dnsProbeError = 'DNS 超时';
+    core.rejectedDns = '192.0.2.55';
     await expectLater(
       edit(),
       throwsA(
@@ -309,7 +309,7 @@ void main() {
     expect(controller.settings.dnsOrDefault.proxyServer, '192.0.2.54');
     expect(storage.savedDns?.proxyServer, '192.0.2.54');
 
-    core.dnsProbeError = null;
+    core.rejectedDns = null;
     storage.rejectedDns = '192.0.2.55';
     await expectLater(edit(), throwsA(isA<ConfigCompileException>()));
     expect(controller.running, isTrue);
@@ -317,27 +317,60 @@ void main() {
 
     storage.rejectedDns = null;
     await controller.disconnect();
-    await edit();
-    expect(storage.savedDns?.proxyServer, '192.0.2.54');
-    expect(storage.pendingDns?.proxyServer, '192.0.2.55');
-    core.dnsProbeError = 'DNS 超时';
     final probeCount = core.dnsProbes;
-    await controller.connect();
-    expect(controller.running, isTrue);
-    expect(storage.pendingDns, isNull);
-    expect(core.dnsProbes, probeCount + 1);
-    await controller.disconnect();
-    await controller.connect();
-    expect(core.dnsProbes, probeCount + 1);
-
-    core.dnsProbeError = null;
     await edit();
     expect(storage.savedDns?.proxyServer, '192.0.2.55');
-    expect(controller.settings.previousDns?.proxyServer, '192.0.2.54');
-    await controller.disconnect();
-    await controller.restoreDns();
-    expect(storage.savedDns?.proxyServer, '192.0.2.54');
+    expect(controller.settings.dnsOrDefault.proxyServer, '192.0.2.55');
     expect(controller.running, isFalse);
+    await controller.connect();
+    expect(controller.running, isTrue);
+    expect(core.dnsProbes, probeCount);
+    await controller.disconnect();
+  });
+
+  test('断开且无节点时按正式 DNS 规则查询并清理临时核心', () async {
+    final storage = _MemoryStorage();
+    final core = _FakeCore();
+    final controller = _ConfigApplyController()
+      ..paths = storage.paths
+      ..storage = storage
+      ..runtime = core
+      ..ruleSets = RuleSetManager(
+        paths: storage.paths,
+        clientFactory: HttpClient.new,
+      );
+    addTearDown(controller.dispose);
+    controller.settings.tunEnabled = true;
+    await controller.updateDns(
+      (dns) => dns
+        ..rules = const [
+          DnsRule(
+            match: DnsMatch.domain,
+            value: 'probe.example',
+            target: DnsTarget.direct,
+          ),
+        ],
+    );
+    expect(controller.canTestDns, isTrue);
+    expect((await controller.testDns('probe.example')).addresses, [
+      '192.0.2.8',
+    ]);
+    expect(core.testConfig?['inbounds'], isEmpty);
+    expect(core.testConfig?.containsKey('experimental'), isFalse);
+    expect(
+      core.testConfig?['dns']['rules'],
+      contains(containsPair('domain', ['probe.example'])),
+    );
+    expect(core.testStops, 1);
+    expect(controller.running, isFalse);
+
+    core.failTestStart = true;
+    await expectLater(
+      controller.testDns('probe.example'),
+      throwsA(isA<RuntimeException>()),
+    );
+    expect(core.testStops, 2);
+    expect(controller.canTestDns, isTrue);
   });
 }
 
@@ -370,14 +403,25 @@ class _FakeCore extends Fake
   int? invalidPort;
   final conflictPorts = <int>{};
   final starts = <int>[];
-  String? dnsProbeError;
+  String? rejectedDns;
   int dnsProbes = 0;
+  Map<String, dynamic>? testConfig;
+  int testStops = 0;
+  bool failTestStart = false;
+
+  @override
+  Future<void> startTest({required String config}) async {
+    testConfig = jsonDecode(config) as Map<String, dynamic>;
+    if (failTestStart) throw const RuntimeException('临时核心启动失败');
+  }
+
+  @override
+  Future<void> stopTest() async => testStops++;
 
   @override
   Future<DnsProbeResult> probeDns(String host, {String url = ''}) async {
     dnsProbes++;
     return DnsProbeResult.fromJson({
-      'error': ?dnsProbeError,
       'ips': ['192.0.2.8'],
     });
   }
@@ -409,6 +453,9 @@ class _FakeCore extends Fake
     final next = _portOf(config);
     starts.add(next);
     if (conflictPorts.contains(next)) throw const RuntimeException('端口已占用');
+    if (rejectedDns case final rejected? when config.contains(rejected)) {
+      throw const RuntimeException('DNS 核心启动失败');
+    }
     port = next;
     return fetchStatus();
   }
@@ -471,7 +518,6 @@ class _MemoryStorage extends AppStorage {
   int? savedUiScalePercent;
   bool? savedAutoConnect;
   DnsSettings? savedDns;
-  DnsSettings? pendingDns;
   String? rejectedDns;
   final writeStarted = Completer<void>();
   Future<void>? holdWrites;
@@ -496,6 +542,5 @@ class _MemoryStorage extends AppStorage {
     savedUiScalePercent = scale;
     savedAutoConnect = autoConnect;
     savedDns = DnsSettings.fromJson(snapshot.settings.dnsOrDefault.toJson());
-    pendingDns = snapshot.settings.pendingDns;
   }
 }

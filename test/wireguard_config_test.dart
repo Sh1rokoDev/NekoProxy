@@ -325,22 +325,19 @@ AllowedIPs = 172.16.0.7/16
     expect(out['direct']?['protect_windows'], isNull);
     expect(out['proxy']?['outbounds'], ['node-a']);
     expect(out['node-a']?['detour'], 'direct');
-    expect(out['node-a']?['domain_resolver'], {'server': 'dns-direct'});
+    expect(
+      out['node-a']?['domain_resolver']['server'],
+      'dns-upstream-bootstrap',
+    );
     expect(compiled.json['route']['rules'].last, {
       'domain': ['pinned.example'],
       'action': 'route',
       'outbound': 'node-a',
     });
-    final servers = ((compiled.json['dns'] as Map)['servers'] as List)
-        .cast<Map>();
-    expect(
-      servers.singleWhere((s) => s['tag'] == 'dns-proxy')['detour'],
-      'proxy',
-    );
-    expect(
-      servers.singleWhere((s) => s['tag'] == 'dns-direct')['detour'],
-      'direct',
-    );
+    for (final tag in ['neko-dial-dns-direct', 'neko-dial-dns-proxy']) {
+      expect(out[tag]?['outbound'], 'direct');
+      expect(out[tag]?['resolver'], 'dns-upstream-bootstrap');
+    }
     final offline = _compile(snapshot, CompileTarget.windows, testOnly: true);
     expect(offline.hasTunInbound, isFalse);
     expect(offline.encoded, isNot(contains('protect_windows')));

@@ -110,10 +110,13 @@ class MainActivity : FlutterActivity() {
                 }
                 "systemDns" -> runAsync(result) { systemDnsServers() }
                 "probeDns" -> runAsync(result, "dns_probe") {
-                    NekoVpnService.probeDns(
-                        requireNotNull(call.argument<String>("host")),
-                        call.argument<String>("url") ?: "",
-                    )
+                    val host = requireNotNull(call.argument<String>("host"))
+                    val url = call.argument<String>("url") ?: ""
+                    if (NekoVpnService.state == NekoVpnService.STATE_RUNNING) {
+                        NekoVpnService.probeDns(host, url)
+                    } else {
+                        TestRuntime.probeDns(host, url)
+                    }
                 }
                 "validateConfig" -> runAsync(result, "invalid_config") {
                     try {

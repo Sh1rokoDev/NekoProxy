@@ -138,20 +138,24 @@ void main() {
     }
   });
 
-  test('保留旧 DNS 设置并独立保存待验证和恢复值', () {
+  test('废弃的出站模式使用直连，旧临时设置不会覆盖正式 DNS', () {
+    expect(
+      DnsSettings.fromJson({'upstreamRouting': 'legacy'}).toJson(),
+      containsPair('upstreamRouting', 'direct'),
+    );
     final current = AppSettings.fromJson({
       'dns': {'directServer': 'http://legacy.example/dns-query'},
+      'pendingDns': {'directServer': '192.0.2.53'},
+      'previousDns': {'directServer': '192.0.2.54'},
     });
-    expect(current.dnsOrDefault.upstreamRouting, DnsUpstreamRouting.legacy);
-    current.pendingDns = DnsSettings(nodeBootstrapServer: '192.0.2.53');
-    current.previousDns = DnsSettings(proxyAddress: '2001:db8::1');
-    final restored = AppSettings.fromJson(current.toJson());
+    expect(current.dnsOrDefault.upstreamRouting, DnsUpstreamRouting.direct);
+    final encoded = current.toJson();
     expect(
-      restored.dnsOrDefault.directServer,
+      current.dnsOrDefault.directServer,
       'http://legacy.example/dns-query',
     );
-    expect(restored.pendingDns?.nodeBootstrapServer, '192.0.2.53');
-    expect(restored.previousDns?.proxyAddress, '2001:db8::1');
+    expect(encoded.containsKey('pendingDns'), isFalse);
+    expect(encoded.containsKey('previousDns'), isFalse);
   });
 
   test('拒绝无法传递的端点字段及需递归解析的引导地址', () {

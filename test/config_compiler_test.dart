@@ -156,24 +156,23 @@ void main() {
       expect(servers.any((server) => server['type'] == 'fakeip'), isFalse);
       expect(
         servers.map((server) => server['tag']),
-        containsAll(['dns-bootstrap', 'dns-direct', 'dns-proxy']),
+        containsAll(['dns-upstream-bootstrap', 'dns-direct', 'dns-proxy']),
       );
       expect(dns['reverse_mapping'], isTrue);
       final bootstrap = servers.firstWhere(
-        (server) => server['tag'] == 'dns-bootstrap',
+        (server) => server['tag'] == 'dns-upstream-bootstrap',
       );
       expect(bootstrap['type'], 'udp');
       expect(bootstrap['server'], DnsSettings.bootstrapServer);
       expect(bootstrap['detour'], 'direct');
       final directDns = servers.firstWhere(
-        (server) => server['tag'] == 'dns-direct',
+        (server) => server['tag'] == 'dns-direct-transport',
       );
-      expect(directDns['domain_resolver'], {'server': 'dns-bootstrap'});
+      expect(directDns['detour'], 'neko-dial-dns-direct');
       final proxyDns = servers.firstWhere(
-        (server) => server['tag'] == 'dns-proxy',
+        (server) => server['tag'] == 'dns-proxy-transport',
       );
-      expect(proxyDns['domain_resolver'], {'server': 'dns-direct'});
-      expect(proxyDns['detour'], compiled.proxyGroupTag);
+      expect(proxyDns['detour'], 'neko-dial-dns-proxy');
       expect(proxyDns['tls'], {
         'enabled': true,
         'server_name': 'dns.cloudflare.com',
@@ -181,6 +180,16 @@ void main() {
       expect(dns['independent_cache'], isTrue);
 
       final outbounds = (json['outbounds'] as List).cast<Map>();
+      final dnsDialers = outbounds.where(
+        (outbound) =>
+            [directDns['detour'], proxyDns['detour']].contains(outbound['tag']),
+      );
+      expect(dnsDialers, hasLength(2));
+      for (final dialer in dnsDialers) {
+        expect(dialer['outbound'], 'direct');
+        expect(dialer['resolver'], 'dns-upstream-bootstrap');
+        expect(dialer.containsKey('route'), isFalse);
+      }
       final selector = outbounds.firstWhere(
         (item) => item['type'] == 'selector',
       );
@@ -1113,10 +1122,15 @@ void main() {
         systemDnsServers: const ['10.2.2.1'],
       );
       final route = full.json['route'] as Map<String, dynamic>;
-      expect(route['default_domain_resolver'], {'server': 'dns-system'});
+      expect(route['default_domain_resolver'], {'server': 'dns-direct'});
       expect(
         (full.json['dns'] as Map)['servers'],
-        contains(containsPair('tag', 'dns-system')),
+        contains(
+          allOf(
+            containsPair('tag', 'dns-upstream-bootstrap'),
+            containsPair('server', '10.2.2.1'),
+          ),
+        ),
       );
     });
 

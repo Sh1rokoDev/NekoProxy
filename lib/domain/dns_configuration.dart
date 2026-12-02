@@ -143,6 +143,9 @@ void validateDnsEdit(DnsSettings settings, DnsSettings previous) {
   verifyBackup(settings.proxyBackup);
   void verify(String text, String pin, String oldText, String oldPin) {
     if (text == oldText && pin == oldPin) return;
+    if (text.trim().toLowerCase() == 'fakeip') {
+      throw const FormatException('DNS 地址不能使用 FakeIP');
+    }
     final endpoint = DnsEndpoint.parse(text);
     if (dnsPinnedAddress(pin).isNotEmpty && !endpoint.needsResolution) {
       throw const FormatException('连接 IP 仅用于域名形式的 DNS');

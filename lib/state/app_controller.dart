@@ -702,7 +702,6 @@ class AppController extends ChangeNotifier {
       cachePath: '${paths.runtime.path}${Platform.pathSeparator}cache.db',
       logPath: paths.logFile.path,
       systemDnsServers: _systemDns,
-      legacyUsesSystemDns: isAndroid,
       ruleSetPaths: ruleSets.pathsByTag,
     );
   }
@@ -894,12 +893,6 @@ class AppController extends ChangeNotifier {
     try {
       await _refreshSystemDns();
       ruleSets.pinActiveSnapshotForCore();
-      final pending = settings.pendingDns;
-      if (pending != null && dnsSettingsManaged) {
-        final pendingError = await _tryPendingDns(pending);
-        if (running) return;
-        if (pendingError != null) notice = pendingError;
-      }
       final compiled = compile();
       await ruleSets.prepareLocalFiles(compiled.localRuleSetPaths);
       final status = await _startConfiguredCore(compiled, settings);
@@ -1361,6 +1354,12 @@ class AppController extends ChangeNotifier {
       !snapshot.useCustomConfig &&
       snapshot.outboundMode != OutboundMode.wireGuard;
 
+  bool get canTestDns =>
+      !_closing &&
+      !_disposed &&
+      !busy &&
+      (running || (!snapshot.useCustomConfig && !testingNodes));
+
   Future<void> updateDns(DnsSettings Function(DnsSettings) change) async {
     if (_appearanceSave case final save?) await save.future;
     _checkDnsApply();
@@ -1369,51 +1368,53 @@ class AppController extends ChangeNotifier {
     }
     final previous = settings.dnsOrDefault;
     final value = change(DnsSettings.fromJson(previous.toJson()));
-    if (value.directServer != previous.directServer) {
-      value.useConfiguredDirect = true;
-    }
+    if (jsonEncode(value.toJson()) == jsonEncode(previous.toJson())) return;
     validateDnsEdit(value, previous);
     await _runDnsApply(() async {
       await _validateDnsPatterns(value);
       if (!running) {
-        await _saveDnsState(pending: value);
+        await _saveDnsSettings(value);
         return;
       }
       await _applyDnsOnline(value);
     });
   }
 
-  Future<void> restoreDns() async {
-    if (_appearanceSave case final save?) await save.future;
+  Future<DnsProbeResult> testDns(String host) async {
+    final domain = dnsDomain(host);
     _checkDnsApply();
-    final previous = settings.previousDns;
-    if (previous == null && settings.pendingDns == null) return;
-    final reconnect = running && previous != null && dnsSettingsManaged;
+    if (!canTestDns) {
+      throw const ConfigCompileException('请先连接当前配置或等待节点测速结束。');
+    }
+    if (running) return _probeDns(domain);
+    late DnsProbeResult result;
     await _runDnsApply(() async {
-      await _saveDnsState(next: previous);
-      if (reconnect) {
-        try {
-          await _disconnect(silent: true, strict: true);
-        } catch (_) {
-          await _clearDnsCandidate();
-          rethrow;
-        }
+      await _refreshSystemDns();
+      final config = ConfigCompiler.compile(
+        snapshot,
+        target: _compileTarget,
+        cachePath: paths.runtime.path,
+        systemDnsServers: _systemDns,
+        ruleSetPaths: ruleSets.pathsByTag,
+        dnsProbeOnly: true,
+      );
+      await ruleSets.prepareLocalFiles(config.localRuleSetPaths);
+      if (_closing || _disposed) {
+        throw const ConfigCompileException('DNS 查询已取消');
+      }
+      try {
+        await runtime.startTest(config: config.encoded);
+        result = await _probeDns(domain);
+      } finally {
+        await runtime.stopTest();
       }
     });
-    if (reconnect && !_closing) await connect();
+    return result;
   }
-
-  Future<void> discardPendingDns() async {
-    if (_appearanceSave case final save?) await save.future;
-    _checkDnsApply();
-    if (settings.pendingDns == null) return;
-    await _runDnsApply(_saveDnsState);
-  }
-
-  Future<DnsProbeResult> testDns(String host) => _probeDns(dnsDomain(host));
 
   void _checkDnsApply() {
     if (_closing ||
+        _disposed ||
         busy ||
         _replacingSnapshot ||
         _connecting != null ||
@@ -1441,6 +1442,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _validateDnsPatterns(DnsSettings value) async {
+    if (!value.rules.any((rule) => rule.match == DnsMatch.domainRegex)) return;
     final validator = runtime;
     if (validator is! RuntimeConfigValidator) return;
     for (final (index, rule) in value.rules.indexed) {
@@ -1468,19 +1470,10 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _saveDnsState({DnsSettings? next, DnsSettings? pending}) async {
-    final draft = AppSnapshot.fromJson(snapshot.toJson());
-    if (next != null) {
-      draft.settings
-        ..previousDns = settings.dnsOrDefault
-        ..dns = next;
-    }
-    draft.settings.pendingDns = pending;
+  Future<void> _saveDnsSettings(DnsSettings value) async {
+    final draft = AppSnapshot.fromJson(snapshot.toJson())..settings.dns = value;
     await storage.save(draft);
-    settings
-      ..previousDns = draft.settings.previousDns
-      ..dns = draft.settings.dns
-      ..pendingDns = pending;
+    settings.dns = value;
   }
 
   Future<CompiledConfig> _compileDnsCandidate(DnsSettings value) async {
@@ -1502,7 +1495,7 @@ class AppController extends ChangeNotifier {
     throw const ConfigCompileException('当前运行时无法验证 DNS，请重新安装配套核心');
   }
 
-  Future<RuntimeStatus> _startDnsCandidate(CompiledConfig candidate) async {
+  Future<RuntimeStatus> _startAndProbeDns(CompiledConfig candidate) async {
     if (_closing || _disposed) {
       throw const ConfigCompileException('已取消应用 DNS 设置');
     }
@@ -1536,8 +1529,15 @@ class AppController extends ChangeNotifier {
     if (_closing || _disposed) return;
     try {
       await _disconnect(silent: true, strict: true);
-      final status = await _startDnsCandidate(candidate);
-      await _saveDnsState(next: next);
+      if (_closing || _disposed) {
+        throw const ConfigCompileException('已取消应用 DNS 设置');
+      }
+      final status = await _startConfiguredCore(
+        candidate,
+        settings,
+        strict: true,
+      );
+      await _saveDnsSettings(next);
       _publishRunningCore(candidate, status);
     } catch (cause) {
       Object? rollbackError;
@@ -1569,28 +1569,6 @@ class AppController extends ChangeNotifier {
         );
       }
       throw ConfigCompileException('DNS 应用失败，已恢复原连接：$details');
-    }
-  }
-
-  Future<String?> _tryPendingDns(DnsSettings next) async {
-    // Consume before starting the candidate so a crash cannot retry it at boot.
-    try {
-      await _saveDnsState();
-    } catch (cause) {
-      return '无法记录 DNS 试用状态，已继续使用原设置：${_friendlyError(cause)}';
-    }
-    var started = false;
-    try {
-      final candidate = await _compileDnsCandidate(next);
-      started = true;
-      final status = await _startDnsCandidate(candidate);
-      await _saveDnsState(next: next);
-      _publishRunningCore(candidate, status);
-      return null;
-    } catch (cause) {
-      if (started) await _clearDnsCandidate();
-      await _refreshSystemDns();
-      return '待验证 DNS 未生效，已继续使用原设置：${_friendlyError(cause)}';
     }
   }
 
@@ -1648,7 +1626,7 @@ class AppController extends ChangeNotifier {
         }
         try {
           await _disconnect(silent: true, strict: true);
-          final status = await _startDnsCandidate(candidate);
+          final status = await _startAndProbeDns(candidate);
           _publishRunningCore(candidate, status);
         } catch (cause) {
           await _clearDnsCandidate();
@@ -1984,7 +1962,6 @@ class AppController extends ChangeNotifier {
           cachePath: '${paths.runtime.path}${Platform.pathSeparator}cache.db',
           testOnly: true,
           systemDnsServers: _systemDns,
-          legacyUsesSystemDns: isAndroid,
         );
       } catch (e) {
         _setError(_friendlyError(e));
@@ -2116,7 +2093,6 @@ class AppController extends ChangeNotifier {
               cachePath: paths.runtime.path,
               testOnly: true,
               systemDnsServers: _systemDns,
-              legacyUsesSystemDns: isAndroid,
             );
             final started = Completer<void>();
             _temporaryWireGuardStart = started.future;

@@ -63,8 +63,8 @@ WireGuard 节点独立分组，不参与 sing-box 自动选点。开启链式代
 - PowerShell `7`
 
 ```bash
-git submodule update --init --recursive
 flutter pub get
+pwsh ./scripts/go-runtime.ps1 test -tags with_gvisor,with_quic,with_wireguard,with_utls ./...
 ```
 
 ### 平台打包
@@ -75,7 +75,8 @@ flutter pub get
 | **Android ARM64** | 在 Windows 构建并启用开发者模式。需要 JDK 21+（CI 使用 JDK 25）、Android SDK Platform 37.0、Build Tools `37.0.0`、NDK `30.0.16248370` | `pwsh ./scripts/package-android.ps1` |
 | **Linux x64** | 在 x86_64 Linux 构建，CI 使用 Ubuntu 24.04 LTS。需要 Clang、CMake、Ninja、pkg-config、`libgtk-3-dev`、`libsecret-1-dev`、`libstdc++-12-dev` 和 `dpkg-deb` | `pwsh ./scripts/package-linux.ps1` |
 
-- 开发用的 sing-box 子模块同步至上游最新稳定标签，供本地开发与测试使用。打包脚本在构建时解析最新稳定版的官方 Go 模块，并同步最新 GeoSite 与 GeoIP。Android 构建会从同一套 Go 依赖编译 `gomobile` 和 `gobind`。
+- 开发入口 `scripts/go-runtime.ps1` 与打包脚本都在运行时解析最新稳定版的 sing-box 官方 Go 模块。开发入口接收 Go 命令及参数，以 `runtime/` 为工作目录。仓库的 `runtime/go.mod` 为 IDE 和直接运行 Go 命令提供可复现的依赖基线。
+- 打包时同步最新 GeoSite 与 GeoIP。Android 构建会从同一套 Go 依赖编译 `gomobile` 和 `gobind`。
 - 打包产物及 SHA-256 校验文件默认输出至 `dist/`。正式发布应从已提交的干净工作区构建。本地 Android Release 构建默认使用调试签名，正式 APK 由发布工作流签名。[GitHub Actions 发布工作流](.github/workflows/release.yml)
 
 ## 问题反馈

@@ -181,14 +181,6 @@ jobs:
             }
           }
 
-      - name: Test the pinned development runtime
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          git submodule update --init --depth 1 third_party/sing-box
-          cd runtime
-          go test -mod=readonly -tags with_gvisor,with_quic,with_wireguard,with_utls ./...
-
       - name: Set up Flutter and Linux build tools
         if: matrix.platform == 'linux'
         shell: bash

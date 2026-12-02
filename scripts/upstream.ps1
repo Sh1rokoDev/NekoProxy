@@ -23,7 +23,8 @@ function Get-LatestGitHubReleaseTag {
 function Invoke-WithLatestNekoRuntime {
     param(
         [Parameter(Mandatory)][string]$Root,
-        [Parameter(Mandatory)][scriptblock]$Build
+        [Parameter(Mandatory)][scriptblock]$Build,
+        [switch]$UseWorkingTree
     )
 
     $go = (Get-Command go -ErrorAction SilentlyContinue).Source
@@ -35,8 +36,6 @@ function Invoke-WithLatestNekoRuntime {
     # Expose the resolved tag so build entry points can report it to Flutter.
     $script:NekoCoreVersion = $tag
 
-    # Resolve the published Go module in a private copy, leaving the development
-    # submodule and the tracked dependency files unchanged.
     $tempRoot = (Get-Item -LiteralPath ([IO.Path]::GetTempPath())).FullName
     $stage = New-Item -ItemType Directory -Path (Join-Path $tempRoot "nekoproxy-runtime-$([guid]::NewGuid().ToString('N'))")
     $previousWorkspace = $env:GOWORK
@@ -45,23 +44,33 @@ function Invoke-WithLatestNekoRuntime {
     try {
         $env:GOWORK = 'off'
         $env:GOTOOLCHAIN = 'local'
-        Copy-Item -LiteralPath (Join-Path $Root 'runtime') -Destination $stage.FullName -Recurse
-        $runtime = Join-Path $stage.FullName 'runtime'
+        $runtime = Join-Path $Root 'runtime'
+        if ($UseWorkingTree) {
+            Copy-Item -LiteralPath (Join-Path $runtime 'go.mod'), (Join-Path $runtime 'go.sum') -Destination $stage.FullName
+        } else {
+            # gomobile creates its own module for generated bindings, so builds
+            # need a staged source tree with a normal Go module file.
+            Copy-Item -LiteralPath $runtime -Destination $stage.FullName -Recurse
+            $runtime = Join-Path $stage.FullName 'runtime'
+        }
         Push-Location $runtime
         try {
             $goFlags = & $go env GOFLAGS
             if ($LASTEXITCODE -ne 0) { throw 'Cannot read Go build flags.' }
-            # Update dependencies on demand, only in this private release module.
             $env:GOFLAGS = "$goFlags -mod=mod".Trim()
-            & $go mod edit '-dropreplace=github.com/sagernet/sing-box' "-require=github.com/sagernet/sing-box@$tag"
-            if ($LASTEXITCODE -ne 0) { throw "Cannot configure the sing-box $tag build." }
+            if ($UseWorkingTree) {
+                $moduleFile = Join-Path $stage.FullName 'go.mod'
+                $env:GOFLAGS += " `"-modfile=$moduleFile`""
+            }
+            & $go mod edit "-require=github.com/sagernet/sing-box@$tag"
+            if ($LASTEXITCODE -ne 0) { throw "Cannot configure sing-box $tag." }
 
-            Write-Host "Building with sing-box $tag."
+            Write-Host "Using sing-box $tag."
             & $Build $runtime $tag
 
             $resolved = & $go list -m -f '{{.Version}}{{if .Replace}} (replaced){{end}}' github.com/sagernet/sing-box
             if ($LASTEXITCODE -ne 0 -or $resolved -cne $tag) {
-                throw "The build did not resolve the latest sing-box release $tag."
+                throw "Go did not resolve the latest sing-box release $tag."
             }
         } finally {
             Pop-Location

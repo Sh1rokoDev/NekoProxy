@@ -10,7 +10,13 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'upstream.ps1')
 if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
-    $RuntimeDir = Join-Path $root 'runtime'
+    $syncScript = $PSCommandPath
+    Invoke-WithLatestNekoRuntime -Root $root -Build {
+        param($SourceDir, $ResolvedCore)
+        & $syncScript -OutputDir $OutputDir -RuntimeDir $SourceDir -CoreVersion $ResolvedCore `
+            -RequireLatest:$RequireLatest -Force:$Force
+    }
+    return
 }
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $root "assets/rules"

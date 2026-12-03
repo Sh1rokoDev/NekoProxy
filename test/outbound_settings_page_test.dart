@@ -130,7 +130,7 @@ WireGuardProfile _profile(String id) =>
 
 void main() {
   for (final axis in Axis.values) {
-    testWidgets('$axis 导航随 sing-box 和 WireGuard 切换伸缩并渐变', (tester) async {
+    testWidgets('$axis 导航在切换到 WireGuard 后保留路由页', (tester) async {
       final vertical = axis == Axis.vertical;
       tester.view.physicalSize = Size(vertical ? 1024 : 390, 680);
       tester.view.devicePixelRatio = 1;
@@ -145,58 +145,23 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-
       final dock = find.byType(NavigationDock);
-      Finder tab(String label) =>
-          find.descendant(of: dock, matching: find.text(label));
-      final rules = tab('规则');
-      double extent() {
-        final size = tester.getSize(dock);
-        return vertical ? size.height : size.width;
-      }
-
-      double rulesOpacity() => tester
-          .widget<Opacity>(
-            find
-                .ancestor(
-                  of: rules,
-                  matching: find.descendant(
-                    of: dock,
-                    matching: find.byType(Opacity),
-                  ),
-                )
-                .first,
-          )
-          .opacity;
-
-      final fullExtent = extent();
-      final buttonExtent = vertical ? 58 : 72;
-      final reducedExtent = fullExtent - buttonExtent;
-      expect(fullExtent, 8 + 4 * buttonExtent);
-      await _tap(tester, rules);
-      await controller.selectWireGuard('a');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
-      expect(tester.widget<NavigationDock>(dock).selected, 0);
-      expect(extent(), inExclusiveRange(reducedExtent, fullExtent));
-      expect(rulesOpacity(), inExclusiveRange(0, 1));
-      await tester.tap(rules);
-      expect(tester.widget<NavigationDock>(dock).selected, 0);
+      final routing = find.descendant(of: dock, matching: find.text('路由'));
+      await _tap(tester, routing);
+      final originalSize = tester.getSize(dock);
+      await controller.saveRoutingPreset(
+        mode: OutboundMode.wireGuard,
+        split: false,
+        wireGuardId: 'a',
+        selection: SelectionMode.manual,
+        proxyNodeId: null,
+      );
       await tester.pumpAndSettle();
-      expect(extent(), reducedExtent);
-      expect(rules, findsNothing);
-
-      await controller.selectNode('b');
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 70));
-      expect(extent(), inExclusiveRange(reducedExtent, fullExtent));
-      expect(rulesOpacity(), inExclusiveRange(0, 1));
-      await tester.pumpAndSettle();
-      expect(extent(), fullExtent);
-      expect(rulesOpacity(), 1);
+      expect(tester.getSize(dock), originalSize);
+      expect(tester.widget<NavigationDock>(dock).selected, 2);
+      expect(routing, findsOneWidget);
     });
   }
-
   test('WireGuard QR image decodes and validates as a configuration', () async {
     final matrix = Encoder.encode(
       _configuration,
@@ -324,8 +289,8 @@ void main() {
       expect(proxy, findsOneWidget);
       await _tap(tester, find.text('校园'));
       await _tap(tester, find.text('隧道 a'));
-      expect(controller.activeWireGuard?.id, 'a');
-      expect(tester.widget<NodeTile>(tunnel).current, isTrue);
+      expect(controller.activeWireGuard, isNull);
+      expect(tester.widget<NodeTile>(tunnel).current, isFalse);
     },
   );
 
@@ -414,63 +379,32 @@ void main() {
     expect(controller.snapshot.wireGuardProfileId, isNull);
   });
 
-  testWidgets(
-    'chain switch shows both stages, restores WireGuard, and gates rules navigation',
-    (tester) async {
-      final controller = _newController(withProxy: true);
-      await controller.saveWireGuardGroup('校园', id: WireGuardGroup.legacy.id);
-      await controller.saveWireGuardProfile(_profile('a'));
-      await controller.selectWireGuard('a');
-      await tester.pumpWidget(
-        MaterialApp(
-          home: AppScope(controller: controller, child: const AppShell()),
-        ),
-      );
-      List<String> tabs() => tester
-          .widget<NavigationDock>(find.byType(NavigationDock))
-          .destinations
-          .map((item) => item.label)
-          .toList();
-      expect(tabs(), isNot(contains('规则')));
-      expect(find.text('规则模式'), findsNothing);
-      await _tap(tester, find.text('节点'));
-      await _tap(tester, find.byTooltip('高级'));
-      await _tap(tester, find.text('启用链式代理'));
-      expect(controller.outboundMode, OutboundMode.wireGuardProxy);
-      expect(find.text('第一级 · WireGuard'), findsOneWidget);
-      expect(find.text('第二级 · sing-box'), findsOneWidget);
-      expect(find.text('隧道 a'), findsOneWidget);
-      expect(find.text('代理 a'), findsOneWidget);
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      expect(tabs(), contains('规则'));
-      final proxyTile = find.ancestor(
-        of: find.text('代理 a'),
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is AnimatedContainer &&
-              widget.decoration is BoxDecoration &&
-              (widget.decoration as BoxDecoration).color ==
-                  Theme.of(tester.element(find.text('代理 a')))
-                      .colorScheme
-                      .primaryContainer
-                      .withValues(alpha: 0.5),
-        ),
-      );
-      expect(proxyTile, findsOneWidget);
-      await tester.ensureVisible(find.text('隧道 a'));
-      expect(
-        tester.widget<NodeTile>(find.widgetWithText(NodeTile, '隧道 a')).current,
-        isTrue,
-      );
-      await _tap(tester, find.byTooltip('高级'));
-      await _tap(tester, find.text('启用链式代理'));
-      expect(controller.outboundMode, OutboundMode.wireGuard);
-      expect(controller.snapshot.wireGuardProfileId, 'a');
-      expect(tester.takeException(), isNull);
-    },
-  );
-
+  testWidgets('从路由页配置双跳，节点页只显示节点与分组', (tester) async {
+    final controller = _newController(withProxy: true);
+    await controller.saveWireGuardGroup('校园', id: WireGuardGroup.legacy.id);
+    await controller.saveWireGuardProfile(_profile('a'));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppScope(controller: controller, child: const AppShell()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, find.text('路由'));
+    await _tap(tester, find.text('默认路径'));
+    await _tap(tester, find.widgetWithText(InputDecorator, '路径预设'));
+    await _tap(tester, find.text('WireGuard → sing-box').last);
+    expect(find.text('第一跳 · WireGuard'), findsOneWidget);
+    expect(find.text('第二跳 · sing-box'), findsOneWidget);
+    await _tap(tester, find.widgetWithText(InputDecorator, '第一跳 · WireGuard'));
+    await _tap(tester, find.text('隧道 a').last);
+    await _tap(tester, find.text('应用路径'));
+    expect(controller.outboundMode, OutboundMode.wireGuardProxy);
+    expect(controller.snapshot.wireGuardProfileId, 'a');
+    await _tap(tester, find.text('节点'));
+    expect(find.byTooltip('高级'), findsNothing);
+    expect(find.text('自动'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
   test('manual and automatic proxy changes preserve the first stage and failed saves are atomic', () async {
     final controller = _newController(withProxy: true);
     await controller.saveWireGuardGroup('校园', id: WireGuardGroup.legacy.id);

@@ -8,8 +8,11 @@ import '../../app/dialogs.dart';
 import '../../app/widgets.dart';
 import '../../app/theme.dart';
 import '../../domain/config_compiler.dart';
+import '../../domain/dns_configuration.dart';
 import '../../domain/models.dart';
 import '../../state/app_controller.dart';
+import '../nodes/outbound_settings_page.dart';
+import '../tools/dns_page.dart';
 import 'installed_apps_dialog.dart';
 import 'split_mode_switch.dart';
 
@@ -26,17 +29,35 @@ class _RulesPageState extends State<RulesPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _rules = List.of(AppScope.read(context).snapshot.rules);
+    _rules = AppScope.read(context).snapshot.rules
+        .map((rule) => RoutingRule.fromJson(rule.toJson()))
+        .toList();
+  }
+
+  Future<void> _save(AppController controller) async {
+    try {
+      await controller.saveRules(_rules);
+    } catch (error) {
+      if (!mounted) return;
+      setState(
+        () => _rules = controller.snapshot.rules
+            .map((rule) => RoutingRule.fromJson(rule.toJson()))
+            .toList(),
+      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.toString())));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
+    final canEdit = !controller.snapshot.useCustomConfig && !controller.busy;
     final showActionColors = controller.settings.splitMode == SplitMode.rule;
     RoutingPreview? preview;
     try {
       preview = controller.previewRouting();
-    } on ConfigCompileException {
+    } on Exception {
       preview = null;
     }
     final ruleNodes = {
@@ -44,13 +65,13 @@ class _RulesPageState extends State<RulesPage> {
         node.id: node,
     };
     return PageFrame(
-      title: '规则',
+      title: '路由',
       actions: SplitModeSwitch(controller: controller),
       wrapHeader: true,
       floatingActionButton: FloatingActionButton.extended(
         heroTag: 'rules-add',
         tooltip: '添加规则',
-        onPressed: () => _showEditor(context, controller),
+        onPressed: canEdit ? () => _showEditor(context, controller) : null,
         icon: const Icon(Icons.add_rounded),
         label: const Text('添加'),
       ),
@@ -66,6 +87,47 @@ class _RulesPageState extends State<RulesPage> {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    ListTile(
+                      title: const Text('默认路径'),
+                      subtitle: Text(
+                        controller.snapshot.useCustomConfig
+                            ? '完整 JSON'
+                            : switch (controller.snapshot.outboundMode) {
+                                OutboundMode.proxy => '仅 sing-box',
+                                OutboundMode.wireGuard =>
+                                  controller.snapshot.wireGuardSplit
+                                      ? 'WireGuard 部分网段'
+                                      : '仅 WireGuard',
+                                OutboundMode.wireGuardProxy =>
+                                  'WireGuard → sing-box',
+                              },
+                      ),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: !canEdit
+                          ? null
+                          : () => Navigator.of(context).push<void>(
+                              MaterialPageRoute<void>(
+                                builder: (_) => OutboundSettingsPage(
+                                  controller: controller,
+                                ),
+                              ),
+                            ),
+                    ),
+                    _ruleDivider,
+                    ListTile(
+                      title: const Text('路径解析器与诊断'),
+                      subtitle: const Text('国内和代理路径的默认 DNS'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => AppScope(
+                            controller: controller,
+                            child: const DnsPage(),
+                          ),
+                        ),
+                      ),
+                    ),
+                    _ruleDivider,
                     if (controller.isAndroid) ...[
                       ListTile(
                         leading: const Icon(Icons.apps_rounded),
@@ -78,6 +140,9 @@ class _RulesPageState extends State<RulesPage> {
                     ],
                     if (preview == null)
                       const ListTile(title: Text('无法预览生效规则，请检查配置')),
+                    if (!showActionColors &&
+                        !controller.snapshot.useCustomConfig)
+                      const ListTile(title: Text('当前模式使用默认路径，规则列表已暂停')),
                     if (preview?.overridden == true)
                       const ListTile(title: Text('路由由 JSON 配置接管')),
                     if (preview != null &&
@@ -106,11 +171,12 @@ class _RulesPageState extends State<RulesPage> {
                         proxyDecorator: (child, index, animation) => child,
                         itemCount: _rules.length,
                         onReorderItem: (oldIndex, newIndex) async {
+                          if (!canEdit) return;
                           setState(() {
                             final item = _rules.removeAt(oldIndex);
                             _rules.insert(newIndex, item);
                           });
-                          await controller.saveRules(List.of(_rules));
+                          await _save(controller);
                         },
                         itemBuilder: (context, index) {
                           final rule = _rules[index];
@@ -125,9 +191,10 @@ class _RulesPageState extends State<RulesPage> {
                                 preview?.activeRuleIds.contains(rule.id) ??
                                 false,
                             index: index,
+                            canEdit: canEdit,
                             onToggle: (value) async {
                               setState(() => rule.enabled = value);
-                              await controller.saveRules(List.of(_rules));
+                              await _save(controller);
                             },
                             onEdit: () =>
                                 _showEditor(context, controller, rule: rule),
@@ -164,6 +231,12 @@ class _RulesPageState extends State<RulesPage> {
     var logic = rule?.logic ?? RuleLogic.single;
     var kind = rule?.kind ?? RuleKind.domainSuffix;
     var target = rule?.target ?? RuleTarget.proxy;
+    var scope = rule?.scope ?? RuleScope.automatic;
+    final resolver = TextEditingController(text: rule?.resolver?.server);
+    final resolverAddress = TextEditingController(
+      text: rule?.resolver?.address,
+    );
+    final resolverBackup = TextEditingController(text: rule?.resolver?.backup);
     var nodeId = rule?.nodeId;
     final drafts = <_ConditionDraft>[
       if (rule != null && rule.conditions.isNotEmpty)
@@ -237,7 +310,20 @@ class _RulesPageState extends State<RulesPage> {
     };
 
     String? validate() {
-      if (name.text.trim().isEmpty) return '请输入规则名称';
+      if (resolver.text.trim().isNotEmpty) {
+        try {
+          final endpoint = DnsEndpoint.parse(resolver.text);
+          final pin = dnsPinnedAddress(resolverAddress.text);
+          if (pin.isNotEmpty && !endpoint.needsResolution) {
+            return '连接 IP 仅用于域名形式的 DNS。';
+          }
+          if (resolverBackup.text.trim().isNotEmpty) {
+            DnsEndpoint.parse(resolverBackup.text);
+          }
+        } on FormatException catch (error) {
+          return error.message;
+        }
+      }
       if (logic == RuleLogic.single) {
         return validateCondition(kind, singleValue.text, '匹配内容');
       }
@@ -255,6 +341,9 @@ class _RulesPageState extends State<RulesPage> {
 
     void disposeAll() {
       name.dispose();
+      resolver.dispose();
+      resolverAddress.dispose();
+      resolverBackup.dispose();
       singleValue.dispose();
       for (final draft in drafts) {
         draft.value.dispose();
@@ -278,9 +367,52 @@ class _RulesPageState extends State<RulesPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    controller: name,
-                    decoration: const InputDecoration(labelText: '规则名称'),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('更多选项'),
+                    initiallyExpanded:
+                        logic != RuleLogic.single ||
+                        scope != RuleScope.automatic ||
+                        resolver.text.isNotEmpty,
+                    children: [
+                      TextField(
+                        controller: name,
+                        decoration: const InputDecoration(
+                          labelText: '规则名称（可选）',
+                        ),
+                      ),
+                      DropdownButtonFormField<RuleScope>(
+                        initialValue: scope,
+                        decoration: const InputDecoration(labelText: '作用范围'),
+                        items: [
+                          for (final option in RuleScope.values)
+                            DropdownMenuItem(
+                              value: option,
+                              child: Text(_scopeLabel(option)),
+                            ),
+                        ],
+                        onChanged: (option) =>
+                            setDialogState(() => scope = option ?? scope),
+                      ),
+                      TextField(
+                        controller: resolver,
+                        decoration: const InputDecoration(
+                          labelText: '专用 DNS 上游（可选）',
+                        ),
+                      ),
+                      TextField(
+                        controller: resolverAddress,
+                        decoration: const InputDecoration(
+                          labelText: '专用 DNS 连接 IP（可选）',
+                        ),
+                      ),
+                      TextField(
+                        controller: resolverBackup,
+                        decoration: const InputDecoration(
+                          labelText: '专用备用 DNS（可选）',
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 12),
                   Row(
@@ -549,7 +681,7 @@ class _RulesPageState extends State<RulesPage> {
         );
         if (confirmed && mounted) {
           setState(() => _rules.removeWhere((item) => item.id == rule.id));
-          await controller.saveRules(List.of(_rules));
+          await _save(controller);
         }
         return;
       }
@@ -566,7 +698,13 @@ class _RulesPageState extends State<RulesPage> {
         id: editing
             ? rule.id
             : DateTime.now().microsecondsSinceEpoch.toString(),
-        name: name.text.trim(),
+        name: name.text.trim().isNotEmpty
+            ? name.text.trim()
+            : (logic == RuleLogic.single
+                  ? (singleValue.text.trim().isEmpty
+                        ? _ruleKindLabel(kind)
+                        : singleValue.text.trim())
+                  : conditions.first.value),
         kind: logic == RuleLogic.single ? kind : conditions.first.kind,
         value: logic == RuleLogic.single
             ? (kind.takesValue ? singleValue.text.trim() : '')
@@ -577,6 +715,14 @@ class _RulesPageState extends State<RulesPage> {
         logic: logic,
         conditions: conditions,
         builtInId: editing ? rule.builtInId : null,
+        scope: scope,
+        resolver: resolver.text.trim().isEmpty
+            ? null
+            : RuleResolver(
+                resolver.text.trim(),
+                address: resolverAddress.text.trim(),
+                backup: resolverBackup.text.trim(),
+              ),
       );
       if (editing) {
         final index = _rules.indexWhere((item) => item.id == rule.id);
@@ -584,27 +730,9 @@ class _RulesPageState extends State<RulesPage> {
           setState(() => _rules[index] = updated);
         }
       } else {
-        // Custom rules must stay ahead of the built-in bypass rules.
-        var index = _rules.indexWhere((item) {
-          final id = item.builtInId;
-          return id != null &&
-              builtInRules.any(
-                (other) => other.id == id && other.target != RuleTarget.block,
-              );
-        });
-        if (index < 0) {
-          index = _rules.indexWhere(
-            (item) =>
-                item.kind == RuleKind.ruleSet &&
-                item.target != RuleTarget.block &&
-                splitRuleValues(item.value).any(builtInRuleSetTags.contains),
-          );
-        }
-        setState(
-          () => _rules.insert(index < 0 ? _rules.length : index, updated),
-        );
+        setState(() => _rules.insert(0, updated));
       }
-      await controller.saveRules(List.of(_rules));
+      await _save(controller);
     } finally {
       disposeAll();
     }
@@ -920,7 +1048,9 @@ String _outboundLabel(String? tag) => switch (tag) {
   ConfigCompiler.directTag => '直连',
   ConfigCompiler.proxyTag => '手动选择',
   ConfigCompiler.autoTag => '自动选择',
-  ConfigCompiler.wireGuardTag => 'WireGuard',
+  ConfigCompiler.wireGuardTag ||
+  ConfigCompiler.wireGuardRouteTag => 'WireGuard',
+  ConfigCompiler.unavailableTag => '代理路径未配置',
   null => '核心默认出站',
   _ => tag,
 };
@@ -1072,6 +1202,7 @@ class _EditableRuleRow extends StatelessWidget {
     required this.rule,
     required this.nodeName,
     required this.rulesActive,
+    required this.canEdit,
     required this.showActionColors,
     required this.compact,
     required this.showDivider,
@@ -1083,6 +1214,7 @@ class _EditableRuleRow extends StatelessWidget {
   final RoutingRule rule;
   final String? nodeName;
   final bool rulesActive;
+  final bool canEdit;
   final bool showActionColors;
   final bool compact;
   final bool showDivider;
@@ -1099,11 +1231,11 @@ class _EditableRuleRow extends StatelessWidget {
       showActionColors,
       rule.target,
     )) {
-      (true, RuleTarget.direct) => (
+      (true, RuleTarget.direct || RuleTarget.physical) => (
         scheme.tertiaryContainer,
         scheme.onTertiaryContainer,
       ),
-      (true, RuleTarget.proxy || RuleTarget.node) => (
+      (true, RuleTarget.proxy || RuleTarget.node || RuleTarget.wireGuard) => (
         scheme.primaryContainer,
         scheme.onPrimaryContainer,
       ),
@@ -1123,6 +1255,7 @@ class _EditableRuleRow extends StatelessWidget {
           _RuleRow(
             compact: compact,
             leading: ReorderableDragStartListener(
+              enabled: canEdit,
               index: index,
               child: const MouseRegion(
                 cursor: SystemMouseCursors.grab,
@@ -1135,7 +1268,16 @@ class _EditableRuleRow extends StatelessWidget {
             title: rule.name,
             titleColor: titleColor,
             titleDecoration: active ? null : TextDecoration.lineThrough,
-            description: _rulePreview(rule),
+            description: [
+              _rulePreview(rule),
+              if (rule.builtInId != null) '内置',
+              if (!rule.routesConnections)
+                '仅 DNS'
+              else if (!rule.routesDns)
+                '仅连接'
+              else
+                '连接与 DNS',
+            ].join(' · '),
             controls: [
               DecoratedBox(
                 decoration: ShapeDecoration(
@@ -1169,7 +1311,7 @@ class _EditableRuleRow extends StatelessWidget {
                 container: true,
                 child: IconButton(
                   tooltip: '编辑规则',
-                  onPressed: onEdit,
+                  onPressed: canEdit ? onEdit : null,
                   color: scheme.onSurfaceVariant,
                   icon: const Icon(Icons.edit_outlined, size: 18),
                 ),
@@ -1183,7 +1325,7 @@ class _EditableRuleRow extends StatelessWidget {
                       label: '启用 ${rule.name}',
                       child: Switch(
                         value: rule.enabled,
-                        onChanged: onToggle,
+                        onChanged: canEdit ? onToggle : null,
                         activeTrackColor: rulesActive
                             ? null
                             : scheme.surfaceContainerHighest,
@@ -1259,10 +1401,18 @@ String _ruleActionLabel(
   String? nodeName,
   bool selected = false,
 }) => switch (target) {
-  RuleTarget.proxy => '代理',
-  RuleTarget.direct => '直连',
+  RuleTarget.proxy => '代理路径',
+  RuleTarget.direct => '国内路径',
+  RuleTarget.physical => '物理直连',
+  RuleTarget.wireGuard => 'WireGuard',
   RuleTarget.block => '阻断',
   RuleTarget.node => selected ? nodeName ?? '节点不可用' : '指定节点…',
+};
+
+String _scopeLabel(RuleScope scope) => switch (scope) {
+  RuleScope.automatic => '自动（域名规则同时用于 DNS）',
+  RuleScope.connection => '仅连接',
+  RuleScope.dns => '仅 DNS',
 };
 
 String _ruleKindHint(RuleKind kind) => switch (kind) {

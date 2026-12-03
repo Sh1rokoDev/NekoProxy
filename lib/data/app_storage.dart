@@ -79,9 +79,10 @@ String _join(String parent, String child) =>
     '$parent${Platform.pathSeparator}$child';
 
 class LoadResult {
-  const LoadResult(this.snapshot, {this.warning});
+  const LoadResult(this.snapshot, {this.warning, this.migrated = false});
   final AppSnapshot snapshot;
   final String? warning;
+  final bool migrated;
 }
 
 Future<LoadResult> _loadSnapshot(List<int> clear) async {
@@ -99,9 +100,15 @@ LoadResult _decodeSnapshot(List<int> clear) {
     Map<String, dynamic>.from(snapshotJson),
   );
   final duplicates = snapshot.pruneDuplicateNodeIds();
+  final migrated = snapshotJson['version'] == 2;
   return LoadResult(
     snapshot,
-    warning: duplicates > 0 ? '检测到 $duplicates 个重复节点，已自动清理。' : null,
+    migrated: migrated,
+    warning: migrated
+        ? '路由已升级。已保留分组和节点，请核对规则和 DNS 路径后重新连接。'
+        : duplicates > 0
+        ? '检测到 $duplicates 个重复节点，已自动清理。'
+        : null,
   );
 }
 
@@ -165,6 +172,19 @@ class AppStorage {
       final loaded = await _loadSnapshot(clear);
       _stateAuthenticationFailed = false;
       _canBackupState = true;
+      if (loaded.migrated) {
+        try {
+          final original = File('${file.path}.routing-v2');
+          if (!await original.exists()) await file.copy(original.path);
+          await save(loaded.snapshot);
+        } on Exception {
+          _stateAuthenticationFailed = true;
+          return LoadResult(
+            loaded.snapshot,
+            warning: '路由升级无法写入。已保留原加密状态，请检查数据目录权限后重新启动。',
+          );
+        }
+      }
       return loaded;
     } catch (_) {
       final backup = File(

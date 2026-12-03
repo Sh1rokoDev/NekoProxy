@@ -13,7 +13,6 @@ import '../../domain/node_view.dart';
 import '../../services/qr_service.dart';
 import '../../state/app_controller.dart';
 import 'node_group_widgets.dart';
-import 'outbound_settings_page.dart';
 import 'wireguard_group_card.dart';
 
 class NodesPage extends StatefulWidget {
@@ -150,20 +149,6 @@ class _NodesPageState extends State<NodesPage> {
       actions: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (!_searchOpen) ...[
-            _SelectionToggle(controller: controller),
-            const SizedBox(width: 8),
-            HeaderIconButton(
-              icon: Icons.settings_outlined,
-              tooltip: '高级',
-              onPressed: () => Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => OutboundSettingsPage(controller: controller),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
           HeaderIconButton(
             icon: _searchOpen ? Icons.close_rounded : Icons.search_rounded,
             tooltip: _searchOpen ? '关闭搜索' : '搜索节点',
@@ -467,7 +452,6 @@ class _NodesPageState extends State<NodesPage> {
     node: node,
     controller: controller,
     current: node.id == highlightedId,
-    onSelect: () => controller.selectNode(node.id),
     onToggleAuto: () => controller.toggleAutoCandidate(node.id),
     onToggleFavorite: () => controller.toggleFavorite(node.id),
     onEdit: () => _showEditNode(context, controller, node),
@@ -1372,37 +1356,6 @@ class _SubscriptionImportDialogState extends State<_SubscriptionImportDialog> {
   );
 }
 
-class _SelectionToggle extends StatelessWidget {
-  const _SelectionToggle({required this.controller});
-
-  final AppController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return SlidingSegmentedControl<SelectionMode>(
-      width: 142,
-      segments: const [
-        SlidingSegmentOption(
-          value: SelectionMode.manual,
-          label: '手动',
-          icon: Icons.pan_tool_alt_rounded,
-        ),
-        SlidingSegmentOption(
-          value: SelectionMode.auto,
-          label: '自动',
-          icon: Icons.auto_awesome_rounded,
-        ),
-      ],
-      selected: controller.showsRuleMode
-          ? controller.settings.selectionMode
-          : SelectionMode.manual,
-      onChanged: controller.busy || controller.changingWireGuard
-          ? null
-          : controller.setSelectionMode,
-    );
-  }
-}
-
 String _updateHoursText(int minutes) {
   final hours = minutes / 60;
   if (hours == hours.roundToDouble()) return hours.round().toString();
@@ -2117,7 +2070,6 @@ class _NodeTile extends StatelessWidget {
     required this.node,
     required this.controller,
     required this.current,
-    required this.onSelect,
     required this.onToggleAuto,
     required this.onToggleFavorite,
     required this.onEdit,
@@ -2127,7 +2079,6 @@ class _NodeTile extends StatelessWidget {
   final ProxyNode node;
   final AppController controller;
   final bool current;
-  final VoidCallback onSelect;
   final VoidCallback onToggleAuto;
   final VoidCallback onToggleFavorite;
   final VoidCallback onEdit;
@@ -2142,7 +2093,7 @@ class _NodeTile extends StatelessWidget {
       protocol: node.protocol,
       address: '${node.server}:${node.port}',
       current: current,
-      onSelect: onSelect,
+      onSelect: null,
       footer: Row(
         children: [
           ProxyLatencyBuilder(

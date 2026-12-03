@@ -112,9 +112,21 @@ func (d *dnsDialOutbound) DialContext(ctx context.Context, network string, dest 
 	if len(addresses) == 0 {
 		return nil, errors.New("bootstrap returned no address")
 	}
-	// A retry on a different address can select a different rule or WireGuard
-	// path. Make one policy decision per upstream connection.
-	return d.dial(ctx, network, dest.Port, addresses[0], dest.Fqdn)
+	if d.opts.Route {
+		// Legacy custom configurations make one policy decision per upstream.
+		return d.dial(ctx, network, dest.Port, addresses[0], dest.Fqdn)
+	}
+	for _, address := range addresses[:min(len(addresses), 4)] {
+		var conn net.Conn
+		conn, err = d.dial(ctx, network, dest.Port, address, dest.Fqdn)
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, err
 }
 
 func (d *dnsDialOutbound) ListenPacket(ctx context.Context, dest M.Socksaddr) (net.PacketConn, error) {
@@ -135,6 +147,10 @@ func (d *dnsDialOutbound) dial(ctx context.Context, network string, port uint16,
 			return nil, errors.New("DNS outbound is unavailable")
 		}
 		if trace != nil {
+			trace.mu.Lock()
+			trace.result.Address = address.String()
+			trace.result.Detours = nil
+			trace.mu.Unlock()
 			trace.setOutbound(group.RealTag(next, network))
 		}
 		return next.DialContext(ctx, network, destination)

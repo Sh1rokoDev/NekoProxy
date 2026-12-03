@@ -195,6 +195,11 @@ class DnsProbeResult {
     : server = json['server'] as String?,
       outbound = json['outbound'] as String?,
       rule = json['rule'] as int?,
+      ruleId = json['rule_id'] as String?,
+      upstreamAddress = json['address'] as String?,
+      detours = (json['detours'] as List? ?? const [])
+          .whereType<String>()
+          .toList(),
       stage = json['stage'] as String?,
       error = json['error'] as String?,
       addresses = (json['ips'] as List? ?? const [])
@@ -204,6 +209,9 @@ class DnsProbeResult {
   final String? server;
   final String? outbound;
   final int? rule;
+  final String? ruleId;
+  final String? upstreamAddress;
+  final List<String> detours;
   final String? stage;
   final String? error;
   final List<String> addresses;

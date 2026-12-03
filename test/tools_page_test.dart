@@ -5,7 +5,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nekoproxy/app/app.dart';
 import 'package:nekoproxy/app/app_scope.dart';
-import 'package:nekoproxy/app/theme.dart';
 import 'package:nekoproxy/app/widgets.dart';
 import 'package:nekoproxy/data/app_storage.dart';
 import 'package:nekoproxy/domain/models.dart';
@@ -47,12 +46,7 @@ void main() {
         child: const MaterialApp(home: DnsPage()),
       ),
     );
-    final row = find.widgetWithText(SwitchRow, 'DNS 遵循路由');
-    expect(tester.widget<SwitchRow>(row).value, isFalse);
-    await tester.tap(find.descendant(of: row, matching: find.byType(Switch)));
-    await tester.pumpAndSettle();
-    expect(tester.widget<SwitchRow>(row).value, isTrue);
-    expect(storage.writes, 0);
+    expect(find.text('DNS 遵循路由'), findsNothing);
     final textFields = find.byType(TextField);
     await tester.enterText(textFields.first, '192.0.2.53');
     await tester.testTextInput.receiveAction(TextInputAction.done);
@@ -74,7 +68,7 @@ void main() {
     await tester.enterText(textFields.at(1), '192.0.2.55');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.text('暂无域名分流规则'), findsOneWidget);
+    expect(find.text('新增规则'), findsNothing);
     expect(find.text('查询使用已保存的 DNS 配置。'), findsNothing);
     final query = find.widgetWithText(OutlinedButton, '查询');
     final domain = find.widgetWithText(TextField, '测试域名');
@@ -113,7 +107,7 @@ void main() {
       tester.getTopLeft(node).dx,
       greaterThan(tester.getTopLeft(outbound).dx),
     );
-    expect(find.text('代理 DNS'), findsWidgets);
+    expect(find.text('代理路径 DNS'), findsWidgets);
     expect(find.text('解析地址'), findsOneWidget);
     expect(
       find.widgetWithText(SelectableText, '192.0.2.10\n2001:db8::10'),
@@ -142,7 +136,6 @@ void main() {
       'directServer': '192.0.2.53',
       'proxyServer': '192.0.2.55',
       'strategy': 'ipv4_only',
-      'upstreamRouting': 'followRules',
     };
     expect(storage.writes, 1);
     expect(storage.saved?.settings.dnsOrDefault.toJson(), saved);
@@ -264,21 +257,10 @@ void main() {
     expect(storage.saved?.settings.inboundOrDefault.allowLan, isTrue);
   });
 
-  testWidgets('离开 DNS 页面会丢弃引导和规则草稿', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1024, 1100);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
+  testWidgets('离开 DNS 页面会丢弃未保存的引导配置', (tester) async {
     final storage = _MemoryStorage(AppPaths.forDirectory('.'));
     final controller = _DnsController()..storage = storage;
     addTearDown(controller.dispose);
-    const original = DnsRule(
-      match: DnsMatch.domain,
-      value: 'original.example',
-      target: DnsTarget.direct,
-    );
-    controller.settings.dnsOrDefault.rules = [original];
-    final initial = controller.settings.dnsOrDefault.toJson();
     await tester.pumpWidget(
       AppScope(
         controller: controller,
@@ -286,396 +268,24 @@ void main() {
       ),
     );
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
-
     Future<void> open() async {
       navigator.push<void>(MaterialPageRoute(builder: (_) => const DnsPage()));
       await tester.pumpAndSettle();
-    }
-
-    Future<void> confirmRule(String value) async {
-      await tester.pumpAndSettle();
-      await tester.enterText(find.widgetWithText(TextField, '匹配值'), value);
-      await tester.tap(find.text('确定'));
+      final bootstrap = find.text('引导解析');
+      await tester.ensureVisible(bootstrap);
+      await tester.tap(bootstrap);
       await tester.pumpAndSettle();
     }
 
+    final server = find.widgetWithText(TextField, 'DNS 服务器域名解析');
     await open();
-    final bootstrap = find
-        .descendant(
-          of: find.byType(ExpansionTile),
-          matching: find.byType(ListTile),
-        )
-        .first;
-    await tester.tap(bootstrap);
-    await tester.pumpAndSettle();
-    final bootstrapServer = find.widgetWithText(TextField, 'DNS 服务器域名解析');
-    await tester.enterText(bootstrapServer, '192.0.2.53');
-    await tester.tap(bootstrap);
-    await tester.pumpAndSettle();
-    expect(storage.writes, 0);
-
-    final add = find.widgetWithText(TextButton, '新增规则');
-    await tester.ensureVisible(add);
-    await tester.tap(add);
-    await confirmRule('added.example');
-    expect(find.text('added.example'), findsOneWidget);
-
-    final originalRow = find.widgetWithText(ListTile, original.value);
-    await tester.ensureVisible(originalRow);
-    await tester.tap(find.text(original.value));
-    await confirmRule('edited.example');
-    final editedRow = find.widgetWithText(ListTile, 'edited.example');
-    await tester.ensureVisible(editedRow);
-    await tester.tap(
-      find.descendant(of: editedRow, matching: find.byTooltip('域名规则操作')),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除'));
-    await tester.pumpAndSettle();
-    expect(find.text('edited.example'), findsNothing);
-    expect(controller.settings.dnsOrDefault.toJson(), initial);
-    expect(storage.writes, 0);
-
+    await tester.enterText(server, '192.0.2.53');
     navigator.pop();
     await tester.pumpAndSettle();
     await open();
-    expect(find.text('added.example'), findsNothing);
-    expect(originalRow, findsOneWidget);
-    expect(controller.settings.dnsOrDefault.toJson(), initial);
+    expect(tester.widget<TextField>(server).controller?.text, isEmpty);
     expect(storage.writes, 0);
   });
-
-  testWidgets('DNS 规则单行展示，窄屏放大时仍可切换和拖动排序', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(800, 1000);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    const custom = DnsRule(
-      match: DnsMatch.domainSuffix,
-      value: 'long-domain-name-to-exercise-the-narrow-rule-list.example',
-      target: DnsTarget.custom,
-      server: 'https://long-dns-resolver-name.example/dns-query',
-    );
-    const inactive = DnsRule(
-      match: DnsMatch.domain,
-      value: 'inactive.example',
-      target: DnsTarget.proxy,
-      enabled: false,
-    );
-    final storage = _MemoryStorage(AppPaths.forDirectory('.'));
-    final controller = _DnsController()
-      ..storage = storage
-      ..matchedRule = 1;
-    controller.settings.dnsOrDefault.rules = [custom, inactive];
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      AppScope(
-        controller: controller,
-        child: MaterialApp(
-          theme: buildAppTheme(Brightness.light, Colors.teal),
-          darkTheme: buildAppTheme(Brightness.dark, Colors.teal),
-          home: const DnsPage(),
-        ),
-      ),
-    );
-
-    final customRow = find.widgetWithText(ListTile, custom.value);
-    final inactiveRow = find.widgetWithText(ListTile, inactive.value);
-    final target = find.text('自定义 DNS');
-    final match = find.text('域名后缀');
-    final value = find.descendant(
-      of: customRow,
-      matching: find.text(custom.value),
-    );
-    final customSwitch = find.descendant(
-      of: customRow,
-      matching: find.byType(Switch),
-    );
-    final inactiveSwitch = find.descendant(
-      of: inactiveRow,
-      matching: find.byType(Switch),
-    );
-    expect(find.text('按列表顺序匹配，使用首条命中规则指定的 DNS。'), findsNothing);
-    expect(find.byTooltip('自定义 DNS · ${custom.server}'), findsOne);
-    expect(tester.getCenter(target).dx, lessThan(tester.getCenter(match).dx));
-    expect(tester.getCenter(match).dx, lessThan(tester.getCenter(value).dx));
-    expect(tester.getCenter(target).dy, closeTo(tester.getCenter(value).dy, 1));
-    expect(tester.getCenter(match).dy, closeTo(tester.getCenter(value).dy, 1));
-    expect(tester.widget<Switch>(customSwitch).value, isTrue);
-    expect(tester.widget<Switch>(inactiveSwitch).value, isFalse);
-    expect(find.text('未验证'), findsNothing);
-
-    final host = find.widgetWithText(TextField, '测试域名');
-    final query = find.text('查询');
-    await tester.ensureVisible(query);
-    await tester.enterText(host, custom.value);
-    await tester.tap(query);
-    await tester.pumpAndSettle();
-    expect(find.text('命中规则'), findsOne);
-    expect(find.text('已验证'), findsNothing);
-
-    tester.view.physicalSize = const Size(320, 800);
-    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
-    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
-    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
-    await tester.pumpAndSettle();
-
-    final add = find.widgetWithText(TextButton, '新增规则');
-    await tester.ensureVisible(add);
-    await tester.tap(add);
-    await tester.pumpAndSettle();
-    expect(find.text('新增 DNS 规则'), findsOne);
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-
-    final menu = find.descendant(
-      of: customRow,
-      matching: find.byTooltip('域名规则操作'),
-    );
-    expect(tester.widget<Text>(value).maxLines, 1);
-    expect(tester.widget<Text>(value).overflow, TextOverflow.ellipsis);
-    expect(
-      tester.getCenter(customSwitch).dx,
-      greaterThan(tester.getCenter(menu).dx),
-    );
-    await tester.ensureVisible(customSwitch);
-    await tester.tap(customSwitch);
-    await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(customSwitch).value, isFalse);
-    expect(controller.settings.dnsOrDefault.rules.first.enabled, isTrue);
-    expect(storage.writes, 0);
-
-    await tester.ensureVisible(menu);
-    await tester.tap(menu);
-    await tester.pumpAndSettle();
-    expect(find.text('停用'), findsNothing);
-    expect(find.text('上移'), findsNothing);
-    expect(find.text('下移'), findsNothing);
-    expect(find.text('编辑'), findsOne);
-    expect(find.text('删除'), findsOne);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
-
-    final customHandle = find.descendant(
-      of: customRow,
-      matching: find.byIcon(Icons.drag_indicator_rounded),
-    );
-    final inactiveHandle = find.descendant(
-      of: inactiveRow,
-      matching: find.byIcon(Icons.drag_indicator_rounded),
-    );
-    final roundedDragRow = find.ancestor(
-      of: customRow,
-      matching: find.byWidgetPredicate(
-        (widget) =>
-            widget is ClipRRect &&
-            widget.borderRadius ==
-                const BorderRadius.all(Radius.circular(12)) &&
-            widget.clipBehavior == Clip.antiAlias,
-      ),
-    );
-    Future<void> dragFirstRuleBelowSecond() async {
-      await Scrollable.ensureVisible(
-        tester.element(customHandle),
-        alignment: 0.4,
-      );
-      await tester.pumpAndSettle();
-      expect(roundedDragRow, findsNothing);
-      expect(customHandle.hitTestable(), findsOne);
-      final start = tester.getCenter(customHandle);
-      final end = Offset(start.dx, tester.getCenter(inactiveHandle).dy + 16);
-      final gesture = await tester.startGesture(start);
-      for (var step = 1; step <= 10; step++) {
-        await gesture.moveTo(start + (end - start) * (step / 10));
-        await tester.pump(const Duration(milliseconds: 40));
-      }
-      expect(roundedDragRow, findsOne);
-      await gesture.up();
-      await tester.pumpAndSettle();
-      expect(roundedDragRow, findsNothing);
-    }
-
-    storage.fail = true;
-    await dragFirstRuleBelowSecond();
-    expect(find.text('Bad state: test save failure'), findsNothing);
-    expect(
-      tester.getCenter(inactiveHandle).dy,
-      lessThan(tester.getCenter(customHandle).dy),
-    );
-    expect(
-      controller.settings.dnsOrDefault.rules.map((rule) => rule.toJson()),
-      [custom.toJson(), inactive.toJson()],
-    );
-    expect(storage.writes, 0);
-
-    final save = find.widgetWithText(FloatingActionButton, '保存并应用');
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(find.text('Bad state: test save failure'), findsOne);
-    expect(storage.saved, isNull);
-    expect(
-      controller.settings.dnsOrDefault.rules.map((rule) => rule.toJson()),
-      [custom.toJson(), inactive.toJson()],
-    );
-    expect(tester.widget<Switch>(customSwitch).value, isFalse);
-    expect(
-      tester.getCenter(inactiveHandle).dy,
-      lessThan(tester.getCenter(customHandle).dy),
-    );
-
-    storage.fail = false;
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(storage.writes, 1);
-    expect(
-      storage.saved?.settings.dnsOrDefault.rules.map((rule) => rule.toJson()),
-      [
-        inactive.toJson(),
-        {...custom.toJson(), 'enabled': false},
-      ],
-    );
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('DNS 非规则模式灰化规则开关，命中规则的测试结果显示提示', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(800, 1000);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    const rule = DnsRule(
-      match: DnsMatch.domainSuffix,
-      value: 'rule-mode.example',
-      target: DnsTarget.direct,
-    );
-    final storage = _MemoryStorage(AppPaths.forDirectory('.'));
-    final controller = _DnsController()
-      ..storage = storage
-      ..matchedRule = 1;
-    controller.settings
-      ..splitMode = SplitMode.direct
-      ..dnsOrDefault.rules = [rule];
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      AppScope(
-        controller: controller,
-        child: MaterialApp(
-          theme: buildAppTheme(Brightness.light, Colors.teal),
-          darkTheme: buildAppTheme(Brightness.dark, Colors.teal),
-          home: const DnsPage(),
-        ),
-      ),
-    );
-
-    final ruleRow = find.widgetWithText(ListTile, rule.value);
-    final toggle = find.descendant(of: ruleRow, matching: find.byType(Switch));
-    final scheme = Theme.of(tester.element(ruleRow)).colorScheme;
-    expect(find.text('DNS分流规则'), findsOneWidget);
-    expect(find.text('规则模式下开启 DNS 分流时生效。'), findsNothing);
-    expect(find.text('未启用规则模式，DNS分流规则不生效'), findsNothing);
-    expect(tester.widget<Switch>(toggle).value, isTrue);
-    expect(tester.widget<Switch>(toggle).onChanged, isNotNull);
-    expect(
-      tester.widget<Switch>(toggle).activeThumbColor,
-      scheme.onSurfaceVariant,
-    );
-    expect(
-      tester.widget<Switch>(toggle).activeTrackColor,
-      scheme.surfaceContainerHighest,
-    );
-
-    await tester.tap(toggle);
-    await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(toggle).value, isFalse);
-    expect(controller.settings.dnsOrDefault.rules.single.enabled, isTrue);
-    expect(storage.writes, 0);
-
-    await tester.enterText(find.widgetWithText(TextField, '测试域名'), rule.value);
-    controller.settings.dnsOrDefault.dnsRouting = false;
-    controller.notifyListeners();
-    await tester.pumpAndSettle();
-    final query = find.widgetWithText(OutlinedButton, '查询');
-    await tester.ensureVisible(query);
-    await tester.tap(query);
-    await tester.pumpAndSettle();
-    final warning = find.text('未启用规则模式，DNS分流规则不生效');
-    expect(warning, findsNothing);
-
-    controller.settings.dnsOrDefault.dnsRouting = true;
-    controller.notifyListeners();
-    await tester.pumpAndSettle();
-    await tester.tap(query);
-    await tester.pumpAndSettle();
-    expect(warning, findsOneWidget);
-    expect(find.text('命中规则'), findsOneWidget);
-
-    controller.settings.splitMode = SplitMode.rule;
-    controller.notifyListeners();
-    await tester.pumpAndSettle();
-    expect(tester.widget<Switch>(toggle).activeThumbColor, isNull);
-    expect(tester.widget<Switch>(toggle).activeTrackColor, isNull);
-
-    await tester.tap(query);
-    await tester.pumpAndSettle();
-    expect(warning, findsNothing);
-    expect(find.text('命中规则'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('DNS 非规则模式未返回规则索引时仍提示本应命中的规则', (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(800, 1000);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    const rule = DnsRule(
-      match: DnsMatch.domainSuffix,
-      value: 'cc.cd',
-      target: DnsTarget.proxy,
-    );
-    final controller = _DnsController()
-      ..storage = _MemoryStorage(AppPaths.forDirectory('.'))
-      ..matchedRule = null;
-    controller.settings
-      ..splitMode = SplitMode.direct
-      ..dnsOrDefault.rules = [rule];
-    addTearDown(controller.dispose);
-    await tester.pumpWidget(
-      AppScope(
-        controller: controller,
-        child: MaterialApp(home: const DnsPage()),
-      ),
-    );
-
-    await tester.enterText(find.widgetWithText(TextField, '测试域名'), 'cc.cd');
-    final query = find.widgetWithText(OutlinedButton, '查询');
-    await tester.ensureVisible(query);
-    await tester.tap(query);
-    await tester.pumpAndSettle();
-
-    expect(find.text('命中规则'), findsNothing);
-    expect(find.text('未启用规则模式，DNS分流规则不生效'), findsOneWidget);
-
-    controller.settings.splitMode = SplitMode.rule;
-    controller.notifyListeners();
-    await tester.pumpAndSettle();
-    await tester.tap(query);
-    await tester.pumpAndSettle();
-    expect(find.text('未启用规则模式，DNS分流规则不生效'), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
-
-  test('旧设置和无效的界面缩放使用默认值，合法档位可以往返保存', () {
-    expect(AppSettings.fromJson({}).uiScalePercent, 100);
-    for (final value in [0, 126, 101, '115']) {
-      expect(
-        AppSettings.fromJson({'uiScalePercent': value}).uiScalePercent,
-        100,
-      );
-    }
-    final settings = AppSettings(uiScalePercent: 115);
-    expect(AppSettings.fromJson(settings.toJson()).uiScalePercent, 115);
-  });
-
   testWidgets('主题入口打开居中弹窗，深浅、强调色和缩放保存并更新应用', (tester) async {
     final storage = _MemoryStorage(AppPaths.forDirectory('.'));
     final controller = _NonAndroidController()..storage = storage;
@@ -894,7 +504,6 @@ class _AndroidController extends AppController {
 class _DnsController extends _NonAndroidController {
   String? queriedHost;
   Map<String, dynamic>? queriedDns;
-  int? matchedRule;
 
   @override
   Future<DnsProbeResult> testDns(String host) async {
@@ -903,7 +512,7 @@ class _DnsController extends _NonAndroidController {
     return DnsProbeResult.fromJson({
       'server': 'dns-proxy',
       'outbound': 'node-dns-test',
-      'rule': matchedRule,
+
       'ips': ['192.0.2.10', '2001:db8::10'],
     });
   }

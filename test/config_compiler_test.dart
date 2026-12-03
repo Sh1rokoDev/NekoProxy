@@ -61,16 +61,9 @@ void main() {
       });
     }
 
-    // Even a matching tag does not identify the generated node once replaced.
-    snapshot.advancedJson = {
-      'outbounds': [
-        {'type': 'direct', 'tag': ConfigCompiler.nodeTag(pinned)},
-        {'type': 'direct', 'tag': ConfigCompiler.directTag},
-        {'type': 'direct', 'tag': ConfigCompiler.proxyTag},
-        {'type': 'direct', 'tag': ConfigCompiler.autoTag},
-      ],
-    };
-    for (var state = 0; state < 3; state++) {
+    pinned.outbound['type'] = 'selector';
+    for (final remove in [false, true]) {
+      if (remove) snapshot.subscriptions.single.nodes.remove(pinned);
       final config = compile();
       expect(firstEditable(config), {
         'domain': ['pinned.example'],
@@ -85,12 +78,6 @@ void main() {
         ).activeRuleIds,
         contains(rule.id),
       );
-      if (state == 0) {
-        snapshot.advancedJson = {};
-        pinned.outbound['type'] = 'selector';
-      } else if (state == 1) {
-        snapshot.subscriptions.single.nodes.remove(pinned);
-      }
     }
   });
 
@@ -164,15 +151,15 @@ void main() {
       );
       expect(bootstrap['type'], 'udp');
       expect(bootstrap['server'], DnsSettings.bootstrapServer);
-      expect(bootstrap['detour'], 'direct');
+      expect(bootstrap['detour'], 'neko-dial-dns-upstream-bootstrap');
       final directDns = servers.firstWhere(
         (server) => server['tag'] == 'dns-direct-transport',
       );
-      expect(directDns['detour'], 'neko-dial-dns-direct');
+      expect(directDns['detour'], 'neko-dial-dns-direct-transport');
       final proxyDns = servers.firstWhere(
         (server) => server['tag'] == 'dns-proxy-transport',
       );
-      expect(proxyDns['detour'], 'neko-dial-dns-proxy');
+      expect(proxyDns['detour'], 'neko-dial-dns-proxy-transport');
       expect(proxyDns['tls'], {
         'enabled': true,
         'server_name': 'dns.cloudflare.com',
@@ -186,7 +173,10 @@ void main() {
       );
       expect(dnsDialers, hasLength(2));
       for (final dialer in dnsDialers) {
-        expect(dialer['outbound'], 'direct');
+        expect(
+          dialer['outbound'],
+          dialer['tag'] == directDns['detour'] ? 'direct' : 'proxy',
+        );
         expect(dialer['resolver'], 'dns-upstream-bootstrap');
         expect(dialer.containsKey('route'), isFalse);
       }
@@ -481,20 +471,6 @@ void main() {
       expect(cn['action'], 'route');
       expect(cn['outbound'], compiled.proxyGroupTag);
       expect(compiled.routeRuleNames[rules.indexOf(cn)], cnDomain.name);
-
-      snapshot.advancedJson = {
-        'route': {
-          'rules': [
-            {'domain': 'example.com', 'action': 'route', 'outbound': 'direct'},
-          ],
-        },
-      };
-      final overridden = ConfigCompiler.compile(
-        snapshot,
-        target: CompileTarget.android,
-        cachePath: '/tmp/cache.db',
-      );
-      expect(overridden.routeRuleNames, isEmpty);
     });
 
     test('unknown rule sets are skipped with a warning', () {
@@ -528,7 +504,7 @@ void main() {
     test('seeds editable built-in rules in display order', () {
       final snapshot = snapshotWith([node('a')]);
       expect(snapshot.rules.map((rule) => rule.name).toList(), [
-        '私网地址直连',
+        '私网地址走国内路径',
         '屏蔽 QUIC',
         '广告与追踪域名',
         '中国 Play 商店规则',
@@ -688,15 +664,11 @@ void main() {
       expect((logical['rules'] as List).cast<Map>().first['rule_set'], [
         'geosite-cn',
       ]);
-      final dnsRules = ((compiled.json['dns'] as Map)['rules'] as List)
-          .cast<Map>();
-      expect(
-        dnsRules.any(
-          (rule) =>
-              (rule['rule_set'] as List?)?.contains('geosite-cn') ?? false,
-        ),
-        isTrue,
+      final dnsRules = (compiled.json['dns']['rules'] as List).cast<Map>();
+      final dnsLogical = dnsRules.singleWhere(
+        (rule) => rule['type'] == 'logical',
       );
+      expect(dnsLogical['rules'], logical['rules']);
     });
 
     test('invalid logical conditions skip the whole rule', () {
@@ -762,7 +734,6 @@ void main() {
         snapshot.activeRuleSetTags(builtInRuleSetTags.contains),
         contains('geosite-cn'),
       );
-      expect(snapshot.settings.dnsOrDefault.dnsRouting, isTrue);
       expect(snapshot.settings.splitMode, SplitMode.rule);
       compiled = ConfigCompiler.compile(
         snapshot,
@@ -885,23 +856,26 @@ void main() {
   });
 
   group('ConfigCompiler boundaries', () {
-    test('keeps loop protection for a Windows TUN added by JSON', () {
+    test('managed configurations ignore obsolete JSON overlays', () {
       final snapshot = snapshotWith([node('a')]);
       snapshot.settings.tunEnabled = false;
-      snapshot.advancedJson = {
-        'inbounds': [
-          {'type': 'tun', 'tag': 'custom-tun', 'auto_route': true},
-        ],
-      };
-
+      final upgraded = AppSnapshot.fromJson(
+        snapshot.toJson()
+          ..['version'] = 2
+          ..['advancedJson'] = {
+            'inbounds': [
+              {'type': 'tun', 'tag': 'custom-tun', 'auto_route': true},
+            ],
+          },
+      );
       final compiled = ConfigCompiler.compile(
-        snapshot,
+        upgraded,
         target: CompileTarget.windows,
         cachePath: 'C:/tmp/cache.db',
       );
 
-      expect(compiled.hasTunInbound, isTrue);
-      expect(compiled.json['route']['auto_detect_interface'], isTrue);
+      expect(compiled.hasTunInbound, isFalse);
+      expect(compiled.json['route']['auto_detect_interface'], isFalse);
     });
 
     test('reads local rule set paths from the final custom configuration', () {
@@ -933,15 +907,19 @@ void main() {
       expect(compiled.localRuleSetPaths, ['/tmp/rules/geoip-us.srs']);
     });
 
-    test('rejects FakeIP through advanced JSON merge', () {
+    test('rejects FakeIP in a full custom configuration', () {
       final snapshot = snapshotWith([node('a')]);
-      snapshot.advancedJson = {
+      snapshot.useCustomConfig = true;
+      snapshot.customConfig = jsonEncode({
+        'outbounds': [
+          {'type': 'direct', 'tag': 'direct'},
+        ],
         'dns': {
           'servers': [
             {'type': 'fakeip', 'tag': 'fakeip-inbound'},
           ],
         },
-      };
+      });
       expect(
         () => ConfigCompiler.compile(
           snapshot,
@@ -956,13 +934,17 @@ void main() {
       );
     });
 
-    test('rejects Clash API through advanced JSON merge', () {
+    test('rejects Clash API in a full custom configuration', () {
       final snapshot = snapshotWith([node('a')]);
-      snapshot.advancedJson = {
+      snapshot.useCustomConfig = true;
+      snapshot.customConfig = jsonEncode({
+        'outbounds': [
+          {'type': 'direct', 'tag': 'direct'},
+        ],
         'experimental': {
           'clash_api': {'external_controller': '127.0.0.1:9090'},
         },
-      };
+      });
       expect(
         () => ConfigCompiler.compile(
           snapshot,
@@ -1081,80 +1063,79 @@ void main() {
       final route = compiled.json['route'] as Map<String, dynamic>;
       expect(route['final'], 'proxy');
       expect(route['auto_detect_interface'], isFalse);
-      expect(route['default_domain_resolver'], {'server': 'dns-direct'});
+      expect(route['default_domain_resolver'], isNull);
       expect(route['rules'], isNull);
       expect(route['rule_set'], isNull);
 
       final dns = compiled.json['dns'] as Map<String, dynamic>;
       expect(dns['final'], 'dns-direct');
       final dnsServers = (dns['servers'] as List).cast<Map>();
-      expect(dnsServers.map((server) => server['tag']), [
-        'dns-bootstrap',
-        'dns-direct',
-      ]);
-      expect(dnsServers.last['type'], 'https');
-      expect(dnsServers.last['server'], 'dns.alidns.com');
+      expect(
+        dnsServers.map((server) => server['tag']),
+        containsAll([
+          'dns-upstream-bootstrap',
+          'dns-direct-transport',
+          'dns-direct',
+        ]),
+      );
+      final resolver = dnsServers.singleWhere(
+        (server) => server['tag'] == 'dns-direct-transport',
+      );
+      expect(resolver['type'], 'https');
+      expect(resolver['server'], 'dns.alidns.com');
       expect(ConfigPolicy.validate(compiled.json), isEmpty);
     });
 
-    test('resolves node server names through the platform DNS', () {
+    test('node bootstrap uses platform DNS when available', () {
       final snapshot = snapshotWith([node('a')]);
-      final compiled = ConfigCompiler.compile(
-        snapshot,
-        target: CompileTarget.android,
-        cachePath: '/tmp/cache.db',
-        testOnly: true,
-        systemDnsServers: const ['10.2.2.1', 'fe80::1'],
-      );
-
-      final dns = compiled.json['dns'] as Map<String, dynamic>;
-      final system = (dns['servers'] as List).cast<Map>().firstWhere(
-        (server) => server['tag'] == 'dns-system',
-      );
-      expect(system['type'], 'udp');
-      expect(system['server'], '10.2.2.1');
-      expect(system['detour'], 'direct');
-      expect((compiled.json['route'] as Map)['default_domain_resolver'], {
-        'server': 'dns-system',
-      });
-
-      final full = ConfigCompiler.compile(
-        snapshot,
-        target: CompileTarget.android,
-        cachePath: '/tmp/cache.db',
-        systemDnsServers: const ['10.2.2.1'],
-      );
-      final route = full.json['route'] as Map<String, dynamic>;
-      expect(route['default_domain_resolver'], {'server': 'dns-direct'});
-      expect(
-        (full.json['dns'] as Map)['servers'],
-        contains(
-          allOf(
-            containsPair('tag', 'dns-upstream-bootstrap'),
-            containsPair('server', '10.2.2.1'),
+      for (final testOnly in [true, false]) {
+        final compiled = ConfigCompiler.compile(
+          snapshot,
+          target: CompileTarget.android,
+          cachePath: '/tmp/cache.db',
+          testOnly: testOnly,
+          systemDnsServers: const ['10.2.2.1', 'fe80::1'],
+        );
+        expect(
+          compiled.json['dns']['servers'],
+          contains(
+            allOf(
+              containsPair('tag', 'dns-upstream-bootstrap'),
+              containsPair('server', '10.2.2.1'),
+            ),
           ),
-        ),
-      );
+        );
+        expect(
+          compiled.json['outbounds'],
+          contains(
+            allOf(
+              containsPair('tag', 'node-a'),
+              containsPair('domain_resolver', {
+                'server': 'dns-upstream-bootstrap',
+              }),
+            ),
+          ),
+        );
+      }
     });
 
-    test('falls back to the configured DNS without a platform resolver', () {
-      final snapshot = snapshotWith([node('a')]);
+    test('unusable platform DNS falls back to the configured bootstrap', () {
       final compiled = ConfigCompiler.compile(
-        snapshot,
+        snapshotWith([node('a')]),
         target: CompileTarget.android,
         cachePath: '/tmp/cache.db',
         systemDnsServers: const ['fe80::1', 'not-an-ip'],
       );
-      expect((compiled.json['route'] as Map)['default_domain_resolver'], {
-        'server': 'dns-direct',
-      });
-      final tags = (compiled.json['dns'] as Map)['servers'] as List;
       expect(
-        tags.map((server) => (server as Map)['tag']),
-        isNot(contains('dns-system')),
+        compiled.json['dns']['servers'],
+        contains(
+          allOf(
+            containsPair('tag', 'dns-upstream-bootstrap'),
+            containsPair('server', DnsSettings.bootstrapServer),
+          ),
+        ),
       );
     });
-
     test('custom configuration cannot be mapped to node tags offline', () {
       final snapshot = snapshotWith([node('a')]);
       snapshot.useCustomConfig = true;

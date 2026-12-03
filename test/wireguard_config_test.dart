@@ -138,28 +138,25 @@ AllowedIPs = 172.16.0.7/16
     }
   });
 
-  test(
-    'standalone builds TUN with profile routes without proxy subscriptions',
-    () {
-      final snapshot =
-          _snapshot(OutboundMode.wireGuard, '10.10.0.0/24, fd00::/64')
-            ..settings.tunEnabled = true
-            ..settings.tunOrDefault.ipv6 = true;
-      for (final target in CompileTarget.values) {
-        final compiled = _compile(snapshot, target);
-        expect(compiled.hasTunInbound, isTrue);
-        expect(compiled.nodeTags, isEmpty);
-        final tun = (compiled.json['inbounds'] as List).cast<Map>().singleWhere(
-          (inbound) => inbound['type'] == 'tun',
-        );
-        expect(tun['route_address'], ['10.10.0.0/24', 'fd00::/64']);
-        expect(tun['address'], contains('fdfe:dcba:9876::1/126'));
-        expect((compiled.json['dns'] as Map)['strategy'], 'prefer_ipv4');
-        expect(jsonEncode(compiled.redactedJson), isNot(contains(_privateKey)));
-        expect(compiled.encoded, contains(_privateKey));
-      }
-    },
-  );
+  test('standalone builds TUN without proxy subscriptions', () {
+    final snapshot =
+        _snapshot(OutboundMode.wireGuard, '10.10.0.0/24, fd00::/64')
+          ..settings.tunEnabled = true
+          ..settings.tunOrDefault.ipv6 = true;
+    for (final target in CompileTarget.values) {
+      final compiled = _compile(snapshot, target);
+      expect(compiled.hasTunInbound, isTrue);
+      expect(compiled.nodeTags, isEmpty);
+      final tun = (compiled.json['inbounds'] as List).cast<Map>().singleWhere(
+        (inbound) => inbound['type'] == 'tun',
+      );
+      expect(tun['route_address'], isNull);
+      expect(tun['address'], contains('fdfe:dcba:9876::1/126'));
+      expect((compiled.json['dns'] as Map)['strategy'], 'prefer_ipv4');
+      expect(jsonEncode(compiled.redactedJson), isNot(contains(_privateKey)));
+      expect(compiled.encoded, contains(_privateKey));
+    }
+  });
 
   test('Android WireGuard enables socket protection only with VPN active', () {
     final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0');
@@ -203,7 +200,7 @@ AllowedIPs = 172.16.0.7/16
     final tun = (compiled['inbounds'] as List).cast<Map>().singleWhere(
       (inbound) => inbound['type'] == 'tun',
     );
-    expect(tun['route_address'], ['0.0.0.0/0']);
+    expect(tun['route_address'], isNull);
     expect(tun['address'], ['172.19.0.1/30']);
     expect(compiled['dns']['strategy'], 'ipv4_only');
     final endpoint = (compiled['endpoints'] as List).single as Map;
@@ -223,7 +220,7 @@ AllowedIPs = 172.16.0.7/16
     final tun = (compiled.json['inbounds'] as List).cast<Map>().singleWhere(
       (inbound) => inbound['type'] == 'tun',
     );
-    expect(tun['route_address'], ['0.0.0.0/0', '::/0']);
+    expect(tun['route_address'], isNull);
     expect(tun['address'], contains('fdfe:dcba:9876::1/126'));
     expect((compiled.json['dns'] as Map)['strategy'], 'prefer_ipv4');
   });
@@ -256,7 +253,7 @@ AllowedIPs = 172.16.0.7/16
       final tun = (compiled.json['inbounds'] as List).cast<Map>().singleWhere(
         (inbound) => inbound['type'] == 'tun',
       );
-      expect(tun['route_address'], ['::/0']);
+      expect(tun['route_address'], isNull);
       expect(tun['address'], contains('fdfe:dcba:9876::1/126'));
       expect((compiled.json['dns'] as Map)['strategy'], 'ipv6_only');
     }
@@ -282,58 +279,30 @@ AllowedIPs = 172.16.0.7/16
     }
 
     for (final target in CompileTarget.values) {
-      final fallback = resolver(target, 'dns-direct-transport', ['192.0.2.53']);
+      final fallback = resolver(target, 'dns-wg-bootstrap', ['192.0.2.53']);
       expect(fallback['server'], DnsSettings.bootstrapServerIpv6);
-      expect(fallback['detour'], 'direct');
-      expect(
-        resolver(target, 'dns-direct-transport', ['2001:db8::53'])['server'],
-        '2001:db8::53',
-      );
     }
-
-    snapshot
-      ..outboundMode = OutboundMode.wireGuardProxy
-      ..subscriptions.add(_proxyGroup());
-    expect(
-      resolver(CompileTarget.android, 'dns-upstream-bootstrap', [
-        '192.0.2.53',
-      ])['server'],
-      DnsSettings.bootstrapServerIpv6,
-    );
   });
 
-  test('advanced DNS can detour through a WireGuard endpoint', () {
-    final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0');
-    final endpoints = _compile(
-      snapshot,
-      CompileTarget.windows,
-    ).json['endpoints'];
-    snapshot
-      ..outboundMode = OutboundMode.proxy
-      ..subscriptions.add(_proxyGroup())
-      ..advancedJson = {
-        'endpoints': endpoints,
-        'dns': {
-          'final': 'dns-direct',
-          'servers': [
-            {
-              'type': 'udp',
-              'tag': 'dns-direct',
-              'server': '10.10.0.53',
-              'detour': 'neko-wireguard',
-            },
-            {
-              'type': 'udp',
-              'tag': 'dns-upstream-bootstrap',
-              'server': '192.0.2.53',
-            },
-          ],
-        },
-      };
-    final compiled = _compile(snapshot, CompileTarget.windows);
-    expect(compiled.json['dns']['servers'].first['detour'], 'neko-wireguard');
-  });
-
+  test(
+    'A WG DNS resolver can be explicitly selected on the standalone path',
+    () {
+      final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0');
+      snapshot.settings.dnsOrDefault.proxyServer = 'local';
+      final compiled = _compile(snapshot, CompileTarget.windows);
+      expect(
+        compiled.json['dns']['servers'],
+        contains(
+          allOf(
+            containsPair('tag', 'dns-proxy-transport'),
+            containsPair('type', 'neko-wireguard-dns'),
+            containsPair('detour', 'wireguard-path'),
+            containsPair('servers', ['10.10.0.53']),
+          ),
+        ),
+      );
+    },
+  );
   test('Windows standalone forwards TUN packets after DNS hijacking', () {
     final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0, ::/0')
       ..settings.tunEnabled = true;
@@ -355,28 +324,22 @@ AllowedIPs = 172.16.0.7/16
     expect(tun['mtu'], 1280);
     expect((windows['endpoints'] as List).single['mtu'], tun['mtu']);
     final route = windows['route'] as Map;
-    expect(route['rules'], [
-      {
-        'inbound': ['neko-wireguard'],
-        'action': 'reject',
-      },
-      {'port': 53, 'action': 'hijack-dns'},
-      {
-        'inbound': ['tun-in'],
-        'ip_cidr': ['0.0.0.0/0', '::/0'],
-        'action': 'route',
-        'outbound': 'neko-wireguard',
-      },
-    ]);
-    expect(route['final'], 'direct');
+    final rules = (route['rules'] as List).cast<Map>();
+    final hijack = rules.indexWhere((rule) => rule['action'] == 'hijack-dns');
+    final packetRoute = rules.indexWhere(
+      (rule) => rule['outbound'] == 'neko-wireguard',
+    );
+    expect(hijack, greaterThanOrEqualTo(0));
+    expect(packetRoute, greaterThan(hijack));
+    expect(rules[packetRoute]['ip_cidr'], ['0.0.0.0/0', '::/0']);
+    expect(route['final'], 'wireguard-path');
 
     final android = _compile(snapshot, CompileTarget.android).json;
     expect(
-      ((android['route'] as Map)['rules'] as List).last['action'],
-      'hijack-dns',
+      android['route']['rules'],
+      isNot(contains(containsPair('outbound', 'neko-wireguard'))),
     );
   });
-
   test('combined retains selector and wires nodes and direct DNS through the profile', () {
     final snapshot = _snapshot(OutboundMode.wireGuardProxy, '0.0.0.0/0')
       ..subscriptions.add(_proxyGroup())
@@ -398,20 +361,22 @@ AllowedIPs = 172.16.0.7/16
     expect(compiled.hasTunInbound, isFalse);
     expect(out['direct']?['protect_windows'], isNull);
     expect(out['proxy']?['outbounds'], ['node-a']);
-    expect(out['node-a']?['detour'], 'direct');
-    expect(
-      out['node-a']?['domain_resolver']['server'],
-      'dns-upstream-bootstrap',
-    );
+    expect(out['node-a']?['detour'], 'wireguard-path');
+    expect(out['node-a']?['domain_resolver']['server'], 'dns-wg-bootstrap');
     expect(compiled.json['route']['rules'].last, {
       'domain': ['pinned.example'],
       'action': 'route',
       'outbound': 'node-a',
     });
-    for (final tag in ['neko-dial-dns-direct', 'neko-dial-dns-proxy']) {
-      expect(out[tag]?['outbound'], 'direct');
-      expect(out[tag]?['resolver'], 'dns-upstream-bootstrap');
-    }
+    expect(
+      out['neko-dial-dns-direct-transport']?['outbound'],
+      'wireguard-path',
+    );
+    expect(out['neko-dial-dns-proxy-transport']?['outbound'], 'proxy');
+    expect(
+      out['neko-dial-dns-proxy-transport']?['resolver'],
+      'dns-wg-bootstrap',
+    );
     final offline = _compile(snapshot, CompileTarget.windows, testOnly: true);
     expect(offline.hasTunInbound, isFalse);
     expect(offline.encoded, isNot(contains('protect_windows')));
@@ -419,20 +384,11 @@ AllowedIPs = 172.16.0.7/16
 
     snapshot.outboundMode = OutboundMode.wireGuard;
     final standalone = _compile(snapshot, CompileTarget.windows);
-    expect(standalone.routeRuleNames, isEmpty);
-    expect(standalone.warnings, isNot(contains(contains('固定出口'))));
-    expect(ConfigCompiler.ruleTargetNodes(snapshot), isEmpty);
-    expect(
-      ConfigCompiler.previewRouting(
-        snapshot,
-        target: CompileTarget.windows,
-      ).activeRuleIds,
-      isEmpty,
-    );
+    expect(standalone.routeRuleNames.values, contains('固定出口'));
   });
 
   test('chain only bypasses LAN addresses outside the WireGuard profile', () {
-    const allowed = '10.2.1.1/32, 10.3.0.0/16, fd00:2::/64';
+    const allowed = '10.2.1.1/32, 10.3.0.0/16, fd00:2::/64, 10.10.0.53/32';
     final snapshot = _snapshot(OutboundMode.wireGuardProxy, allowed)
       ..settings.tunEnabled = true
       ..settings.tunOrDefault.ipv6 = true
@@ -467,9 +423,9 @@ AllowedIPs = 172.16.0.7/16
     expect(privateRule, {
       'ip_is_private': true,
       'action': 'route',
-      'outbound': 'direct',
+      'outbound': 'wireguard-path',
     });
-    expect(compiled.routeRuleNames[rules.indexOf(privateRule)], '私网地址直连');
+    expect(compiled.routeRuleNames[rules.indexOf(privateRule)], '私网地址走国内路径');
     final preview = ConfigCompiler.previewRouting(
       snapshot,
       target: CompileTarget.windows,
@@ -517,7 +473,7 @@ AllowedIPs = 172.16.0.7/16
     expect(windows.nodeTags, isEmpty);
     expect((windows.json['inbounds'] as List).single['type'], 'mixed');
     final route = windows.json['route'] as Map;
-    expect(route['final'], 'direct');
+    expect(route['final'], 'wireguard-path');
     expect(
       (route['rules'] as List).cast<Map>().any(
         (rule) => rule['outbound'] == 'neko-wireguard',
@@ -525,23 +481,12 @@ AllowedIPs = 172.16.0.7/16
       isFalse,
     );
     final dialer = (windows.json['outbounds'] as List).cast<Map>().singleWhere(
-      (outbound) => outbound['tag'] == 'direct',
+      (outbound) => outbound['tag'] == 'wireguard-path',
     );
     expect(dialer['endpoint'], 'neko-wireguard');
     expect(dialer['protect_windows'], isNull);
     expect(dialer['block_uncovered'], isTrue);
-    final dns = windows.json['dns'] as Map;
-    final servers = (dns['servers'] as List).cast<Map>();
-    final observed = servers.singleWhere(
-      (server) => server['tag'] == 'dns-direct',
-    );
-    expect(observed['type'], 'neko-dns-observed');
-    final resolver = servers.singleWhere(
-      (server) => server['tag'] == observed['server'],
-    );
-    expect(resolver['type'], 'neko-wireguard-dns');
-    expect(resolver['detour'], 'direct');
-
+    expect(windows.json['dns']['final'], 'dns-proxy');
     final android = _compile(snapshot, CompileTarget.android);
     expect(android.hasTunInbound, isTrue);
     expect(android.encoded, isNot(contains('protect_windows')));

@@ -24,7 +24,7 @@ const _destinations = [
   ),
   SlidingSegmentOption(
     value: 2,
-    label: '规则',
+    label: '路由',
     icon: Icons.rule_outlined,
     selectedIcon: Icons.rule_rounded,
   ),
@@ -71,7 +71,6 @@ class _AppShellState extends State<AppShell> {
   void _onControllerChanged() {
     final controller = _controller;
     if (controller == null) return;
-    if (!controller.showsRuleMode && _index == 2) _index = 0;
     final loadWarning = controller.loadWarning;
     if (loadWarning != _lastLoadWarning) {
       _lastLoadWarning = loadWarning;
@@ -116,7 +115,6 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _selectTab(int value) {
-    if (value == 2 && _controller?.showsRuleMode == false) return;
     if (value == _index) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _index = value);
@@ -124,23 +122,19 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final showsRuleMode = AppScope.of(context).showsRuleMode;
-    final selected = !showsRuleMode && _index == 2 ? 0 : _index;
     final useSideDock =
         MediaQuery.orientationOf(context) == Orientation.landscape;
     final navigation = NavigationDock(
       axis: useSideDock ? Axis.vertical : Axis.horizontal,
-      destinations: showsRuleMode
-          ? _destinations
-          : _destinations.where((item) => item.value != 2).toList(),
-      selected: selected,
+      destinations: _destinations,
+      selected: _index,
       onSelected: _selectTab,
     );
     // Preserve the tab stack when the side dock is inserted or removed.
     final tabContent = Expanded(
       key: const ValueKey('tab-content'),
       child: _AnimatedTabStack(
-        index: selected,
+        index: _index,
         children: const [HomePage(), NodesPage(), RulesPage(), ToolsPage()],
       ),
     );

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	"github.com/sagernet/gvisor/pkg/buffer"
 	"github.com/sagernet/gvisor/pkg/tcpip"
 	"github.com/sagernet/gvisor/pkg/tcpip/adapters/gonet"
@@ -60,6 +62,35 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 		t.Cleanup(func() { _ = engine.Close() })
 		return engine
 	}
+	secureDNS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS.ServerName != "example.com" {
+			t.Errorf("unexpected TLS server name: %q", r.TLS.ServerName)
+		}
+		payload, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		query := new(mdns.Msg)
+		if err := query.Unpack(payload); err != nil || len(query.Question) != 1 {
+			t.Errorf("invalid DoH query: %v", err)
+			return
+		}
+		answer := new(mdns.Msg).SetReply(query)
+		answer.Answer = []mdns.RR{&mdns.A{
+			Hdr: mdns.RR_Header{Name: query.Question[0].Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET},
+			A:   net.IPv4(198, 51, 100, 24),
+		}}
+		packed, err := answer.Pack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/dns-message")
+		_, _ = w.Write(packed)
+	}))
+	defer secureDNS.Close()
+	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secureDNS.Certificate().Raw})
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodConnect {
 			conn, rw, err := w.(http.Hijacker).Hijack()
@@ -70,6 +101,20 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 			defer conn.Close()
 			_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
 			_ = rw.Flush()
+			if r.Host == "192.0.2.44:443" {
+				upstream, err := net.DialTimeout("tcp", secureDNS.Listener.Addr().String(), time.Second)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer upstream.Close()
+				finished := make(chan struct{})
+				go func() { _, _ = io.Copy(upstream, rw.Reader); close(finished) }()
+				_, _ = io.Copy(conn, upstream)
+				_ = conn.Close()
+				<-finished
+				return
+			}
 			if _, err := http.ReadRequest(rw.Reader); err != nil {
 				t.Error(err)
 				return
@@ -93,10 +138,16 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	  "dns":{"strategy":"ipv4_only","final":"dns",
 	    "servers":[{"type":"neko-wireguard-dns","tag":"dns","servers":["10.67.0.3"],"detour":"direct"},
 	      {"type":"udp","tag":"routed-dns","server":"10.67.0.3","detour":"dns-dial"},
-	      {"type":"neko-dns-observed","tag":"dns-rule-1","server":"routed-dns","rule":1}],
-	    "rules":[{"domain":["wireguard.test"],"server":"dns-rule-1","action":"route"}]},
+	      {"type":"neko-dns-observed","tag":"dns-rule-1","server":"routed-dns","rule":1},
+	      {"type":"https","tag":"over-proxy","server":"example.com","detour":"fixed-dns-dial","tls":{"enabled":true,"server_name":"example.com","certificate":[%q]}},
+	      {"type":"neko-dns-observed","tag":"dns-rule-2","server":"over-proxy","rule":2}],
+	    "rules":[{"domain":["wireguard.test"],"server":"dns-rule-1","action":"route"},
+	      {"domain":["international.test"],"server":"dns-rule-2","action":"route"}]},
 	  "outbounds":[{"type":"direct","tag":"physical"},{"type":"neko-wireguard-route","tag":"direct","endpoint":"wg","physical":"physical","allowed_ips":["10.67.0.0/24","fd67::/64"],"resolver":"dns"},
 	    {"type":"neko-dns-dial","tag":"dns-dial","route":true},
+	    {"type":"neko-dns-dial","tag":"fixed-dns-dial","outbound":"strict-proxy","address":"192.0.2.44"},
+	    {"type":"neko-wireguard-route","tag":"strict-wg","endpoint":"wg","physical":"physical","allowed_ips":["10.67.0.0/24","fd67::/64"],"block_uncovered":true},
+	    {"type":"http","tag":"strict-proxy","server":"10.67.0.1","server_port":%d,"detour":"strict-wg"},
 	    {"type":"http","tag":"proxy","server":"10.67.0.1","server_port":%d,"detour":"direct"},
 	    {"type":"http","tag":"proxy-unmatched","server":"127.0.0.1","server_port":%d,"detour":"direct"}],
 	  "endpoints":[{"type":"wireguard","tag":"wg","system":false,"address":["10.67.0.2/24","fd67::2/64"],"private_key":%q,
@@ -105,7 +156,7 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	    {"inbound":["wg"],"action":"reject"},
 	    {"inbound":["tun-in"],"port":53,"action":"hijack-dns"},
 	    {"inbound":["tun-in"],"ip_cidr":["10.67.0.0/24","fd67::/64"],"action":"route","outbound":"wg"}]}}`,
-		servicePort, servicePort, clientKey, port, serverPublic))
+		string(certificate), servicePort, servicePort, servicePort, clientKey, port, serverPublic))
 	get := func(tag, destination, want string) {
 		t.Helper()
 		outbound, ok := client.instance.Outbound().Outbound(tag)
@@ -133,6 +184,14 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	if result := client.ProbeDNS(context.Background(), "wireguard.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "10.67.0.1" || result.Rule != 1 || result.Outbound != "wg" {
 		t.Fatalf("routed DNS did not use the WireGuard peer: %+v", result)
 	}
+	if result := client.ProbeDNS(context.Background(), "international.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "198.51.100.24" || result.Rule != 2 || result.Outbound != "strict-proxy" {
+		t.Fatalf("DNS did not use the pinned HTTPS resolver through both hops: %+v", result)
+	}
+	strict, _ := client.instance.Outbound().Outbound("strict-wg")
+	if conn, err := strict.DialContext(context.Background(), "tcp", M.ParseSocksaddr(httpServer.Listener.Addr().String())); err == nil {
+		_ = conn.Close()
+		t.Fatal("strict WireGuard allowed an uncovered TCP address")
+	}
 	probe := func(destination string) map[string]any {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -159,6 +218,11 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	stopDNS()
 	if dnsResult.Error == "" {
 		t.Fatalf("routed DNS answered without the WireGuard peer: %+v", dnsResult)
+	}
+	proxyDNSCtx, stopProxyDNS := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stopProxyDNS()
+	if result := client.ProbeDNS(proxyDNSCtx, "international.test", ""); result.Error == "" {
+		t.Fatalf("strict DNS answered without the WireGuard peer: %+v", result)
 	}
 	get("direct", httpServer.Listener.Addr().String(), "via peer")
 	get("proxy-unmatched", "192.0.2.1:80", "via proxy")

@@ -483,9 +483,7 @@ class _WireGuardGroupCardState extends State<WireGuardGroupCard> {
         protocol: 'wireguard',
         address: address,
         current: current,
-        onSelect: enabled && !widget.controller.snapshot.useCustomConfig
-            ? () => _run(() => widget.controller.selectWireGuard(profile.id))
-            : null,
+        onSelect: null,
         footer: Row(
           children: [
             NodeLatency(

@@ -66,12 +66,10 @@ void main() {
       await tester.tap(action);
       await tester.pumpAndSettle();
       final menu = tester.widget<DropdownButton<RuleTarget>>(action);
-      expect(menu.items!.map((item) => (item.child as Text).data), [
-        '代理',
-        '直连',
-        '阻断',
-        '指定节点…',
-      ]);
+      expect(
+        menu.items!.map((item) => (item.child as Text).data),
+        unorderedEquals(['代理路径', '国内路径', '阻断', '指定节点…', '物理直连', 'WireGuard']),
+      );
       await tester.tap(find.text('指定节点…'));
       await tester.pumpAndSettle();
     }
@@ -122,7 +120,11 @@ void main() {
     );
     expect(find.text('命中此规则时将阻断，请重新选择节点或动作'), findsOneWidget);
     expect(
-      tester.widget<DropdownButton<RuleTarget>>(action).items!.last.enabled,
+      tester
+          .widget<DropdownButton<RuleTarget>>(action)
+          .items!
+          .singleWhere((item) => item.value == RuleTarget.node)
+          .enabled,
       isFalse,
     );
     await tester.tap(find.text('保存'));
@@ -151,14 +153,18 @@ void main() {
 
     await tester.tap(find.byTooltip('添加规则'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField).first, '我的应用');
+    await tester.tap(find.text('更多选项'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '规则名称（可选）'), '我的应用');
+    await tester.tap(find.text('更多选项'));
+    await tester.pumpAndSettle();
     await tester.tap(find.byType(DropdownButtonFormField<RuleKind>));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('包名').last);
     await tester.tap(find.text('包名').last);
     await tester.pumpAndSettle();
 
-    final content = find.byType(TextField).at(1);
+    final content = find.byType(TextField).first;
     await tester.enterText(content, 'app.manual');
     await tester.tap(find.byTooltip('选择应用'));
     await tester.pumpAndSettle();
@@ -308,13 +314,13 @@ void main() {
       TextDecoration.lineThrough,
     );
     expect(inactiveLabel, findsNothing);
-    expect(find.text('私网地址直连'), findsOneWidget);
+    expect(find.text('私网地址走国内路径'), findsOneWidget);
     expect(find.text('识别流量协议'), findsOneWidget);
     expect(find.text('默认出站'), findsOneWidget);
-    final editableTitleX = tester.getTopLeft(find.text('私网地址直连')).dx;
+    final editableTitleX = tester.getTopLeft(find.text('私网地址走国内路径')).dx;
     expect(tester.getTopLeft(find.text('识别流量协议')).dx, editableTitleX);
     expect(tester.getTopLeft(find.text('默认出站')).dx, editableTitleX);
-    for (final title in ['私网地址直连', '默认出站']) {
+    for (final title in ['私网地址走国内路径', '默认出站']) {
       final row = find.text(title);
       final feedback = tester.widget<InkWell>(
         find.ancestor(of: row, matching: find.byType(InkWell)),
@@ -331,7 +337,9 @@ void main() {
     expect(
       find.byType(Divider),
       findsNWidgets(
-        controller.previewRouting().coreRules.length + snapshot.rules.length,
+        controller.previewRouting().coreRules.length +
+            snapshot.rules.length +
+            2,
       ),
     );
     expect(
@@ -344,12 +352,12 @@ void main() {
     expect(inactiveLabel, findsNothing);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(enabled.enabled, isFalse);
+    expect(controller.snapshot.rules.first.enabled, isFalse);
 
     await selectMode('全局');
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    expect(enabled.enabled, isTrue);
+    expect(controller.snapshot.rules.first.enabled, isTrue);
     expect(
       titleDecoration(firstCard, enabled.name),
       TextDecoration.lineThrough,
@@ -431,7 +439,7 @@ void main() {
       of: firstRow,
       matching: find.byTooltip('编辑规则'),
     );
-    final pill = actionPill(firstRow, '直连');
+    final pill = actionPill(firstRow, '国内路径');
     expect(pill, findsOneWidget);
     expect(
       tester.getTopRight(pill).dx,
@@ -439,8 +447,13 @@ void main() {
     );
     final scheme = Theme.of(tester.element(pill)).colorScheme;
     final actions = [
-      (directRule, '直连', scheme.tertiaryContainer, scheme.onTertiaryContainer),
-      (proxyRule, '代理', scheme.primaryContainer, scheme.onPrimaryContainer),
+      (
+        directRule,
+        '国内路径',
+        scheme.tertiaryContainer,
+        scheme.onTertiaryContainer,
+      ),
+      (proxyRule, '代理路径', scheme.primaryContainer, scheme.onPrimaryContainer),
       (quicRule, '阻断', scheme.errorContainer, scheme.onErrorContainer),
     ];
     final modes = find.byType(SlidingSegmentedControl<SplitMode>);
@@ -467,7 +480,7 @@ void main() {
     final quicSummary = tester.widget<Text>(
       find.descendant(
         of: find.byKey(ValueKey(quicRule.id)),
-        matching: find.text('端口 443 · 网络 udp'),
+        matching: find.textContaining('端口 443 · 网络 udp'),
       ),
     );
     expect(quicSummary.maxLines, 1);

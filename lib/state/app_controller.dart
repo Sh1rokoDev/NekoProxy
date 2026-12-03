@@ -69,8 +69,8 @@ class AppController extends ChangeNotifier {
   bool _savingTakeover = false;
   bool _applyingTunTakeover = false;
   bool get applyingTunTakeover => _applyingTunTakeover;
-  bool _changingSplitMode = false;
-  bool get canChangeSplitMode => !busy && !_changingSplitMode && !_disposed;
+  bool get canChangeSplitMode =>
+      !busy && !_disposed && !snapshot.useCustomConfig;
   String? _error;
   String? _notice;
   int _errorRevision = 0;
@@ -219,8 +219,7 @@ class AppController extends ChangeNotifier {
       : CompileTarget.windows;
   bool get canChangeTakeover =>
       !_closing && !busy && !_savingTakeover && !_rebuilding;
-  bool get tunManagedByConfig =>
-      snapshot.useCustomConfig || snapshot.advancedJson.containsKey('inbounds');
+  bool get tunManagedByConfig => snapshot.useCustomConfig;
   bool get tunTakeoverEnabled =>
       isAndroid ? settings.vpnEnabled : settings.tunEnabled;
   bool get usesTun => running
@@ -229,19 +228,72 @@ class AppController extends ChangeNotifier {
   bool get hasNodes => snapshot.hasNodes;
   OutboundMode get outboundMode =>
       snapshot.useCustomConfig ? OutboundMode.proxy : snapshot.outboundMode;
-  bool get showsRuleMode => outboundMode != OutboundMode.wireGuard;
+  bool get showsRuleMode => true;
   bool get chainProxyEnabled => outboundMode == OutboundMode.wireGuardProxy;
   bool get changingWireGuard => _changingWireGuard;
   WireGuardProfile? get activeWireGuard =>
-      outboundMode == OutboundMode.proxy ? null : snapshot.wireGuardProfile;
+      settings.splitMode == SplitMode.direct ||
+          outboundMode == OutboundMode.proxy
+      ? null
+      : snapshot.wireGuardProfile;
 
   bool get canConnect =>
       snapshot.useCustomConfig ||
+      settings.splitMode == SplitMode.direct ||
       (outboundMode == OutboundMode.wireGuard
           ? activeWireGuard != null
           : hasNodes && (!chainProxyEnabled || activeWireGuard != null));
 
   AppSettings get settings => snapshot.settings;
+
+  Future<void> saveRoutingPreset({
+    required OutboundMode mode,
+    required bool split,
+    required String? wireGuardId,
+    required SelectionMode selection,
+    required String? proxyNodeId,
+  }) => _updateRouting((draft) {
+    if (mode != OutboundMode.proxy &&
+        !draft.wireGuardProfiles.any((item) => item.id == wireGuardId)) {
+      throw const ConfigCompileException('请选择有效的 WireGuard 配置。');
+    }
+    if (mode != OutboundMode.wireGuard &&
+        (ConfigCompiler.ruleTargetNodes(draft).isEmpty ||
+            (proxyNodeId != null && draft.nodeById(proxyNodeId) == null))) {
+      throw const ConfigCompileException('请选择有效的 sing-box 节点。');
+    }
+    draft
+      ..outboundMode = mode
+      ..wireGuardSplit = mode == OutboundMode.wireGuard && split
+      ..wireGuardProfileId = wireGuardId;
+    draft.settings
+      ..manualNodeId = proxyNodeId
+      ..selectionMode = selection;
+  });
+
+  Future<void> _updateRouting(void Function(AppSnapshot) update) async {
+    await _waitForRuleSetOperation();
+    if (_appearanceSave case final save?) await save.future;
+    _checkConfigApply();
+    if (snapshot.useCustomConfig) {
+      throw const ConfigCompileException('当前路由由完整自定义配置接管。');
+    }
+    final draft = AppSnapshot.fromJson(snapshot.toJson());
+    update(draft);
+    await _runConfigApply(
+      () => _applyConfigDraft(draft, (target) {
+        target
+          ..rules = draft.rules
+          ..outboundMode = draft.outboundMode
+          ..wireGuardSplit = draft.wireGuardSplit
+          ..wireGuardProfileId = draft.wireGuardProfileId;
+        target.settings
+          ..manualNodeId = draft.settings.manualNodeId
+          ..selectionMode = draft.settings.selectionMode
+          ..splitMode = draft.settings.splitMode;
+      }),
+    );
+  }
 
   void _recordHomeActivity(String message, {bool failed = false}) {
     homeActivities.insert(0, HomeActivity(message, failed: failed));
@@ -536,8 +588,7 @@ class AppController extends ChangeNotifier {
       clientFactory: _createManagedHttpClient,
       // Expert mode can save a copy of the generated paths in its JSON.
       isSnapshotReferenced: (directory) =>
-          snapshot.customConfig.contains(directory) ||
-          jsonEncode(snapshot.advancedJsonDraft).contains(directory),
+          snapshot.customConfig.contains(directory),
     );
     final client = Platform.isAndroid
         ? AndroidRuntimeClient(resolvedPaths)
@@ -1095,23 +1146,11 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> setSplitMode(SplitMode mode) async {
-    final previous = settings.splitMode;
-    if (!canChangeSplitMode || previous == mode) return;
-    _changingSplitMode = true;
-    settings.splitMode = mode;
-    notifyListeners();
+    if (!canChangeSplitMode || settings.splitMode == mode) return;
     try {
-      try {
-        await _saveSnapshot(snapshot);
-      } catch (error) {
-        settings.splitMode = previous;
-        if (!_disposed) _setError('规则模式保存失败：${_friendlyError(error)}');
-        return;
-      }
-      if (!_disposed && running) await restartCore();
-    } finally {
-      _changingSplitMode = false;
-      if (!_disposed) notifyListeners();
+      await _updateRouting((draft) => draft.settings.splitMode = mode);
+    } catch (error) {
+      if (!_disposed) _setError(_friendlyError(error));
     }
   }
 
@@ -1350,9 +1389,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  bool get dnsSettingsManaged =>
-      !snapshot.useCustomConfig &&
-      snapshot.outboundMode != OutboundMode.wireGuard;
+  bool get dnsSettingsManaged => !snapshot.useCustomConfig;
 
   bool get canTestDns =>
       !_closing &&
@@ -1372,7 +1409,8 @@ class AppController extends ChangeNotifier {
     }
     return switch (tag) {
       ConfigCompiler.directTag || ConfigCompiler.physicalTag => '直连',
-      ConfigCompiler.wireGuardTag => activeWireGuard?.name ?? 'WireGuard',
+      ConfigCompiler.wireGuardTag ||
+      ConfigCompiler.wireGuardRouteTag => activeWireGuard?.name ?? 'WireGuard',
       _ => tag,
     };
   }
@@ -1382,14 +1420,13 @@ class AppController extends ChangeNotifier {
     if (_appearanceSave case final save?) await save.future;
     _checkConfigApply();
     if (!dnsSettingsManaged) {
-      throw const ConfigCompileException('当前模式由自定义配置或 WireGuard 管理 DNS');
+      throw const ConfigCompileException('当前 DNS 由完整自定义配置管理。');
     }
     final previous = settings.dnsOrDefault;
     final value = change(DnsSettings.fromJson(previous.toJson()));
     if (jsonEncode(value.toJson()) == jsonEncode(previous.toJson())) return;
     validateDnsEdit(value, previous);
     await _runConfigApply(() async {
-      await _validateDnsPatterns(value);
       if (!running) {
         await _saveDnsSettings(value);
         return;
@@ -1439,7 +1476,6 @@ class AppController extends ChangeNotifier {
         _connecting != null ||
         _rebuilding ||
         _savingTakeover ||
-        _changingSplitMode ||
         _changingWireGuard ||
         updatingRuleSets) {
       throw const ConfigCompileException('正在应用配置，请稍后重试。');
@@ -1455,35 +1491,6 @@ class AppController extends ChangeNotifier {
     } finally {
       _configApply = null;
       if (!_closing && !_disposed) notifyListeners();
-    }
-  }
-
-  Future<void> _validateDnsPatterns(DnsSettings value) async {
-    if (!value.rules.any((rule) => rule.match == DnsMatch.domainRegex)) return;
-    final validator = runtime;
-    if (validator is! RuntimeConfigValidator) return;
-    for (final (index, rule) in value.rules.indexed) {
-      if (rule.match != DnsMatch.domainRegex) continue;
-      try {
-        await validator.validateConfig(
-          jsonEncode({
-            'dns': {
-              'servers': [
-                {'tag': 'fixture', 'type': 'udp', 'server': '127.0.0.1'},
-              ],
-              'rules': [
-                {
-                  'domain_regex': [rule.value],
-                  'action': 'route',
-                  'server': 'fixture',
-                },
-              ],
-            },
-          }),
-        );
-      } on Exception {
-        throw FormatException('第 ${index + 1} 条 DNS 规则的 Go 正则无法通过核心校验');
-      }
     }
   }
 
@@ -1629,7 +1636,6 @@ class AppController extends ChangeNotifier {
           _rebuilding ||
           _connecting != null ||
           _changingWireGuard ||
-          _changingSplitMode ||
           _savingTakeover ||
           _replacingSnapshot ||
           updatingRuleSets) {
@@ -1681,19 +1687,17 @@ class AppController extends ChangeNotifier {
     if (restart && running) await restartCore();
   }
 
-  Future<void> saveRules(List<RoutingRule> rules) async {
-    snapshot.rules = rules;
-    await _saveSnapshot(snapshot);
-    notifyListeners();
-    if (running) await restartCore();
-  }
+  Future<void> saveRules(List<RoutingRule> rules) => _updateRouting((draft) {
+    draft.rules = rules
+        .map((rule) => RoutingRule.fromJson(rule.toJson()))
+        .toList();
+  });
 
   Future<void> saveAdvancedConfig(AdvancedConfigMode mode, String text) async {
     if (_appearanceSave case final save?) await save.future;
     _checkConfigApply();
-    Map<String, dynamic> json = const {};
     if (mode != AdvancedConfigMode.off) {
-      if (mode == AdvancedConfigMode.override && text.trim().isEmpty) {
+      if (text.trim().isEmpty) {
         throw const FormatException('请先填写完整配置');
       }
       final decoded = jsonDecode(text);
@@ -1709,18 +1713,13 @@ class AppController extends ChangeNotifier {
           '包含被禁止的设置：${violations.map((e) => e.message).join('；')}',
         );
       }
-      if (mode == AdvancedConfigMode.override &&
-          decoded['outbounds'] is! List) {
+      if (decoded['outbounds'] is! List) {
         throw const FormatException('完整配置必须包含 outbounds 数组');
       }
-      json = decoded;
     }
     final draft = AppSnapshot.fromJson(snapshot.toJson());
-    final useExtension = mode == AdvancedConfigMode.extension;
     final useOverride = mode == AdvancedConfigMode.override;
     draft
-      ..inactiveAdvancedJson = useExtension ? null : snapshot.advancedJsonDraft
-      ..advancedJson = useExtension ? json : const {}
       ..customConfig = useOverride ? text : snapshot.customConfig
       ..useCustomConfig = useOverride;
     try {
@@ -1737,7 +1736,17 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> _applyAdvancedConfig(AppSnapshot draft) async {
+  Future<void> _applyAdvancedConfig(AppSnapshot draft) =>
+      _applyConfigDraft(draft, (target) {
+        target
+          ..customConfig = draft.customConfig
+          ..useCustomConfig = draft.useCustomConfig;
+      });
+
+  Future<void> _applyConfigDraft(
+    AppSnapshot draft,
+    void Function(AppSnapshot) commit,
+  ) async {
     final original = _compiled;
     final wasRunning = running;
     CompiledConfig? candidate;
@@ -1781,11 +1790,8 @@ class AppController extends ChangeNotifier {
         );
       }
       checkActive();
-      final updated = AppSnapshot.fromJson(snapshot.toJson())
-        ..inactiveAdvancedJson = draft.inactiveAdvancedJson
-        ..advancedJson = draft.advancedJson
-        ..customConfig = draft.customConfig
-        ..useCustomConfig = draft.useCustomConfig;
+      final updated = AppSnapshot.fromJson(snapshot.toJson());
+      commit(updated);
       await storage.save(updated);
     } catch (cause) {
       if (!switched || _closing || _disposed) rethrow;
@@ -1814,11 +1820,7 @@ class AppController extends ChangeNotifier {
       }
       throw ConfigCompileException('应用配置失败，已恢复原连接：${_friendlyError(cause)}');
     }
-    snapshot
-      ..inactiveAdvancedJson = draft.inactiveAdvancedJson
-      ..advancedJson = draft.advancedJson
-      ..customConfig = draft.customConfig
-      ..useCustomConfig = draft.useCustomConfig;
+    commit(snapshot);
     if (!_closing && !_disposed && status != null && candidate != null) {
       error = null;
       notice = null;
@@ -2728,8 +2730,7 @@ class AppController extends ChangeNotifier {
       return !running &&
           selectionRemoved &&
           !snapshot.useCustomConfig &&
-          outboundMode != OutboundMode.wireGuard &&
-          !snapshot.advancedJson.containsKey('outbounds');
+          outboundMode != OutboundMode.wireGuard;
     }
     if (!active.hasGeneratedProxyOutbounds ||
         active.proxyGroupTag != ConfigCompiler.proxyTag) {

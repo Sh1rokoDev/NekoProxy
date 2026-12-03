@@ -341,16 +341,16 @@ void main() {
       );
     addTearDown(controller.dispose);
     controller.settings.tunEnabled = true;
-    await controller.updateDns(
-      (dns) => dns
-        ..rules = const [
-          DnsRule(
-            match: DnsMatch.domain,
-            value: 'probe.example',
-            target: DnsTarget.direct,
-          ),
-        ],
-    );
+    await controller.saveRules([
+      RoutingRule(
+        id: 'probe',
+        name: '测试 DNS',
+        kind: RuleKind.domain,
+        value: 'probe.example',
+        target: RuleTarget.direct,
+        scope: RuleScope.dns,
+      ),
+    ]);
     expect(controller.canTestDns, isTrue);
     expect((await controller.testDns('probe.example')).addresses, [
       '192.0.2.8',

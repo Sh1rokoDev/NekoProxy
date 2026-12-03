@@ -18,7 +18,6 @@ class ConfigPage extends StatefulWidget {
 }
 
 class _ConfigPageState extends State<ConfigPage> {
-  late final TextEditingController _advanced;
   late final TextEditingController _custom;
   late AdvancedConfigMode _mode;
   bool _saving = false;
@@ -30,19 +29,12 @@ class _ConfigPageState extends State<ConfigPage> {
     if (_initialized) return;
     _initialized = true;
     final snapshot = AppScope.read(context).snapshot;
-    final advancedJson = snapshot.advancedJsonDraft;
-    _advanced = TextEditingController(
-      text: advancedJson.isEmpty
-          ? '{\n  \n}'
-          : const JsonEncoder.withIndent('  ').convert(advancedJson),
-    );
     _custom = TextEditingController(text: snapshot.customConfig);
     _mode = snapshot.advancedConfigMode;
   }
 
   @override
   void dispose() {
-    _advanced.dispose();
     _custom.dispose();
     super.dispose();
   }
@@ -50,8 +42,6 @@ class _ConfigPageState extends State<ConfigPage> {
   @override
   Widget build(BuildContext context) {
     final controller = AppScope.of(context);
-    final isCustom = _mode == AdvancedConfigMode.override;
-    final editor = isCustom ? _custom : _advanced;
     final page = HeaderScaffold(
       title: const FittedBox(
         fit: BoxFit.scaleDown,
@@ -63,10 +53,6 @@ class _ConfigPageState extends State<ConfigPage> {
           width: 144,
           segments: const [
             SlidingSegmentOption(value: AdvancedConfigMode.off, label: '关闭'),
-            SlidingSegmentOption(
-              value: AdvancedConfigMode.extension,
-              label: '扩展',
-            ),
             SlidingSegmentOption(
               value: AdvancedConfigMode.override,
               label: '覆盖',
@@ -101,7 +87,7 @@ class _ConfigPageState extends State<ConfigPage> {
               constraints: const BoxConstraints(maxWidth: 980),
               child: _mode == AdvancedConfigMode.off
                   ? const Text('使用应用生成的配置')
-                  : _buildEditor(controller, editor, isCustom: isCustom),
+                  : _buildEditor(controller),
             ),
           ),
         ),
@@ -110,20 +96,15 @@ class _ConfigPageState extends State<ConfigPage> {
     return PopScope(canPop: !_saving, child: page);
   }
 
-  Widget _buildEditor(
-    AppController controller,
-    TextEditingController editor, {
-    required bool isCustom,
-  }) {
+  Widget _buildEditor(AppController controller) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildEditorActions(controller, editor, isCustom: isCustom),
+        _buildEditorActions(controller, _custom),
         const SizedBox(height: 12),
         Expanded(
           child: TextField(
-            key: ValueKey(isCustom),
-            controller: editor,
+            controller: _custom,
             readOnly: _saving,
             expands: true,
             maxLines: null,
@@ -134,7 +115,7 @@ class _ConfigPageState extends State<ConfigPage> {
               height: 1.45,
             ),
             decoration: InputDecoration(
-              labelText: isCustom ? '完整 sing-box 配置（JSON）' : '高级 JSON 扩展',
+              labelText: '完整 sing-box 配置（JSON）',
               alignLabelWithHint: true,
               hintText: '{\n  "inbounds": [],\n  "outbounds": []\n}',
             ),
@@ -146,9 +127,8 @@ class _ConfigPageState extends State<ConfigPage> {
 
   Widget _buildEditorActions(
     AppController controller,
-    TextEditingController editor, {
-    required bool isCustom,
-  }) {
+    TextEditingController editor,
+  ) {
     return LayoutBuilder(
       builder: (context, constraints) {
         final showIcons =
@@ -177,12 +157,11 @@ class _ConfigPageState extends State<ConfigPage> {
               () => _prettyPrint(editor),
             ),
             button('校验', Icons.rule_rounded, () => _validateJson(editor)),
-            if (isCustom)
-              button(
-                '载入完整配置',
-                Icons.auto_fix_high_rounded,
-                () => _loadGenerated(controller),
-              ),
+            button(
+              '载入完整配置',
+              Icons.auto_fix_high_rounded,
+              () => _loadGenerated(controller),
+            ),
           ],
         );
       },
@@ -191,20 +170,12 @@ class _ConfigPageState extends State<ConfigPage> {
 
   Future<void> _save(AppController controller) async {
     final mode = _mode;
-    final text = switch (mode) {
-      AdvancedConfigMode.extension => _advanced.text,
-      AdvancedConfigMode.override => _custom.text,
-      AdvancedConfigMode.off => '',
-    };
+    final text = mode == AdvancedConfigMode.override ? _custom.text : '';
     setState(() => _saving = true);
     try {
       await controller.saveAdvancedConfig(mode, text);
       if (mounted) {
-        _showInfo(switch (mode) {
-          AdvancedConfigMode.extension => '已应用高级 JSON 扩展',
-          AdvancedConfigMode.override => '已应用完整配置',
-          AdvancedConfigMode.off => '已关闭高级配置',
-        });
+        _showInfo(mode == AdvancedConfigMode.override ? '已应用完整配置' : '已恢复托管路由');
       }
     } on FormatException catch (error) {
       if (mounted) _showError(error.message);

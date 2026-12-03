@@ -31,66 +31,36 @@ void main() {
     systemDnsServers: const ['2001:db8::53'],
   );
 
-  test('分流模式与上游出站独立，规则按顺序选择服务器', () {
+  test('域名例外固定 DNS 出站，连接 IP 保留 TLS 主机名和备用上游', () {
     final value = snapshot();
-    final settings = value.settings.dnsOrDefault
-      ..upstreamRouting = DnsUpstreamRouting.followRules
-      ..rules = const [
-        DnsRule(
-          match: DnsMatch.domain,
-          value: 'EXAMPLE.COM.',
-          target: DnsTarget.proxy,
-        ),
-        DnsRule(
-          match: DnsMatch.domainSuffix,
-          value: 'example.com',
-          target: DnsTarget.direct,
-        ),
-        DnsRule(
-          match: DnsMatch.domainKeyword,
-          value: 'INTERNAL',
-          target: DnsTarget.custom,
-          server: 'https://resolver.example/custom',
+    value.rules.insert(
+      0,
+      RoutingRule(
+        id: 'dns-fixture',
+        name: 'Internal DNS',
+        kind: RuleKind.domainSuffix,
+        value: 'example.com',
+        target: RuleTarget.proxy,
+        scope: RuleScope.dns,
+        resolver: const RuleResolver(
+          'https://resolver.example/custom',
           address: '2001:db8::54',
           backup: 'tcp://192.0.2.54',
         ),
-        DnsRule(
-          match: DnsMatch.domainRegex,
-          value: r'^dev[0-9]{1,2}\.example$',
-          target: DnsTarget.direct,
-        ),
-        DnsRule(
-          match: DnsMatch.domain,
-          value: 'disabled.example',
-          target: DnsTarget.proxy,
-          enabled: false,
-        ),
-      ];
+      ),
+    );
     final config = compile(value).json;
     final dns = config['dns'] as Map;
     final rules = (dns['rules'] as List).cast<Map>();
-    expect(rules.take(4).map((rule) => rule.keys.first), [
-      'domain',
-      'domain_suffix',
-      'domain_keyword',
-      'domain_regex',
-    ]);
-    expect(rules[0]['domain'], ['example.com']);
-    expect(rules[2]['server'], 'dns-rule-3');
-    expect(rules[3]['domain_regex'], [r'^dev[0-9]{1,2}\.example$']);
-    expect(rules.last['rule_set'], ['geosite-cn']);
+    expect(rules.first, containsPair('domain_suffix', ['example.com']));
     final servers = (dns['servers'] as List).cast<Map>();
-    expect(
-      servers.singleWhere((entry) => entry['tag'] == 'dns-rule-3')['server'],
-      'dns-custom-1',
-    );
-    final custom = servers.singleWhere(
-      (entry) => entry['tag'] == 'dns-custom-1',
-    );
-    expect(custom['fallback'], 'dns-custom-1-fallback');
-    final endpoint = servers.singleWhere(
-      (entry) => entry['tag'] == custom['server'],
-    );
+    Map server(String tag) =>
+        servers.singleWhere((entry) => entry['tag'] == tag);
+    final observed = server(rules.first['server'] as String);
+    expect(observed['rule_id'], 'dns-fixture');
+    final selected = server(observed['server'] as String);
+    expect(selected['fallback'], 'dns-policy-0-fallback');
+    final endpoint = server(selected['server'] as String);
     expect(endpoint['path'], '/custom');
     expect(endpoint['tls'], {
       'enabled': true,
@@ -101,54 +71,23 @@ void main() {
       outbounds.singleWhere((entry) => entry['tag'] == endpoint['detour']),
       {
         'type': dnsDialType,
-        'tag': 'neko-dial-dns-custom-1',
-        'route': true,
+        'tag': endpoint['detour'],
+        'outbound': 'proxy',
         'address': '2001:db8::54',
-        'host': 'resolver.example',
       },
     );
-    expect(
-      outbounds.singleWhere(
-        (entry) => entry['tag'] == 'node-a',
-      )['domain_resolver']['server'],
-      dnsUpstreamBootstrap,
-    );
-    final routeRules = config['route']['rules'] as List;
-    expect(routeRules.first, containsPair('invert', true));
-
-    settings.upstreamRouting = DnsUpstreamRouting.direct;
-    final direct = compile(value).json;
-    expect(direct['dns'], config['dns']);
-    expect(
-      (direct['outbounds'] as List).cast<Map>().singleWhere(
-        (entry) => entry['tag'] == endpoint['detour'],
-      )['outbound'],
-      'direct',
-    );
-
-    for (final mode in [SplitMode.global, SplitMode.direct, SplitMode.rule]) {
-      value.settings.splitMode = mode;
-      settings.dnsRouting = mode != SplitMode.rule;
-      final compiled = compile(value).json['dns'] as Map;
-      expect(compiled['rules'], isEmpty);
-      expect(
-        compiled['final'],
-        mode == SplitMode.direct ? 'dns-direct' : 'dns-proxy',
-      );
-    }
+    expect(outbounds, isNot(contains(containsPair('route', true))));
   });
-
   test('废弃的出站模式使用直连，旧临时设置不会覆盖正式 DNS', () {
     expect(
       DnsSettings.fromJson({'upstreamRouting': 'legacy'}).toJson(),
-      containsPair('upstreamRouting', 'direct'),
+      isNot(contains('upstreamRouting')),
     );
     final current = AppSettings.fromJson({
       'dns': {'directServer': 'http://legacy.example/dns-query'},
       'pendingDns': {'directServer': '192.0.2.53'},
       'previousDns': {'directServer': '192.0.2.54'},
     });
-    expect(current.dnsOrDefault.upstreamRouting, DnsUpstreamRouting.direct);
     final encoded = current.toJson();
     expect(
       current.dnsOrDefault.directServer,
@@ -174,46 +113,6 @@ void main() {
       'enabled': true,
       'server_name': 'legacy.example',
     });
-  });
-
-  test('高级路由的 DNS 防递归保护不会修改原始规则', () {
-    const route = {
-      'rules': [
-        {
-          'inbound': ['tun-in'],
-          'action': 'sniff',
-        },
-      ],
-    };
-    final value = snapshot()..advancedJson = const {'route': route};
-    value.settings.dnsOrDefault.upstreamRouting =
-        DnsUpstreamRouting.followRules;
-    final first = compile(value);
-    expect(
-      first.json['route']['rules'].single,
-      containsPair('type', 'logical'),
-    );
-    expect(value.advancedJson['route'], route);
-    expect(compile(value).encoded, first.encoded);
-  });
-
-  test('非规则模式复用规范化域名，正则仅显示通用停用提示', () {
-    const suffix = DnsRule(
-      match: DnsMatch.domainSuffix,
-      value: ' EXAMPLE.COM. ',
-      target: DnsTarget.direct,
-    );
-    const regex = DnsRule(
-      match: DnsMatch.domainRegex,
-      value: r'(?P<first>other)\.example$',
-      target: DnsTarget.direct,
-    );
-    expect(
-      shouldWarnAboutInactiveDnsRules([suffix], 'WWW.EXAMPLE.COM.'),
-      isTrue,
-    );
-    expect(shouldWarnAboutInactiveDnsRules([suffix], 'other.test'), isFalse);
-    expect(shouldWarnAboutInactiveDnsRules([regex], 'other.test'), isTrue);
   });
 
   test('拒绝无法传递的端点字段及需递归解析的引导地址', () {

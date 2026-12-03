@@ -350,24 +350,9 @@ void main() {
       expect(client.notice, contains('指定的节点不可用'));
     });
 
-    test('高级出站覆盖后生成的自动分组路由发生变化时仍重新加载', () async {
+    test('自动分组失去候选后重新加载统一策略', () async {
       client.settings.selectionMode = SelectionMode.auto;
       secondNode.autoEnabled = false;
-      client.snapshot.advancedJson = {
-        'outbounds': [
-          {'type': 'direct', 'tag': 'direct', 'connect_timeout': '10s'},
-          {
-            'type': 'selector',
-            'tag': ConfigCompiler.proxyTag,
-            'outbounds': ['direct'],
-          },
-          {
-            'type': 'urltest',
-            'tag': ConfigCompiler.autoTag,
-            'outbounds': ['direct'],
-          },
-        ],
-      };
       client.snapshot.rules.add(
         RoutingRule(
           id: 'auto-rule',
@@ -388,18 +373,12 @@ void main() {
       expect(core.routeRules.last['outbound'], ConfigCompiler.proxyTag);
     });
 
-    for (final mode in ['custom', 'extension', 'wireguard']) {
+    for (final mode in ['custom', 'wireguard']) {
       test('$mode 模式保存真实节点变化，保持现有连接', () async {
         const outbounds = [
           {'type': 'direct', 'tag': 'direct'},
         ];
         const route = {'final': 'direct'};
-        const dns = {
-          'servers': [
-            {'type': 'local', 'tag': 'local'},
-          ],
-          'final': 'local',
-        };
         if (mode == 'custom') {
           client.snapshot
             ..useCustomConfig = true
@@ -407,12 +386,6 @@ void main() {
               'outbounds': outbounds,
               'route': route,
             });
-        } else if (mode == 'extension') {
-          client.snapshot.advancedJson = {
-            'outbounds': outbounds,
-            'route': route,
-            'dns': dns,
-          };
         } else {
           final key = base64Encode(List<int>.filled(32, 1));
           final profile = WireGuardProfile(

@@ -16,7 +16,7 @@ enum StackMode { mixed, gvisor, system }
 
 enum PerAppMode { off, allow, block }
 
-enum AdvancedConfigMode { extension, override, off }
+enum AdvancedConfigMode { override, off }
 
 const builtInRuleSetTags = {
   'geosite-cn',
@@ -60,7 +60,7 @@ class BuiltInRuleDefinition {
 
 const _privateAddressRule = BuiltInRuleDefinition(
   id: 'private-address-direct',
-  label: '私网地址直连',
+  label: '私网地址走国内路径',
   kind: RuleKind.privateIp,
   value: '',
   target: RuleTarget.direct,
@@ -388,7 +388,9 @@ enum RuleKind {
   bool get takesValue => this != RuleKind.privateIp;
 }
 
-enum RuleTarget { proxy, direct, block, node }
+enum RuleTarget { proxy, direct, block, node, physical, wireGuard }
+
+enum RuleScope { automatic, connection, dns }
 
 enum RuleLogic { single, and, or }
 
@@ -423,6 +425,8 @@ class RoutingRule {
     this.logic = RuleLogic.single,
     List<RuleCondition>? conditions,
     this.builtInId,
+    this.scope = RuleScope.automatic,
+    this.resolver,
   }) : conditions = conditions ?? [];
 
   final String id;
@@ -435,12 +439,31 @@ class RoutingRule {
   RuleLogic logic;
   List<RuleCondition> conditions;
   final String? builtInId;
+  final RuleScope scope;
+  final RuleResolver? resolver;
 
   bool get isLogical => logic != RuleLogic.single && conditions.length >= 2;
 
   List<RuleCondition> get effectiveConditions => isLogical
       ? List.of(conditions)
       : [RuleCondition(kind: kind, value: value)];
+
+  bool get supportsDns => effectiveConditions.every(
+    (condition) => switch (condition.kind) {
+      RuleKind.domain ||
+      RuleKind.domainSuffix ||
+      RuleKind.domainKeyword ||
+      RuleKind.domainRegex => true,
+      RuleKind.ruleSet =>
+        splitRuleSetTags(condition.value).isNotEmpty &&
+            splitRuleSetTags(condition.value)
+                .every((tag) => tag.startsWith('geosite-')),
+      _ => false,
+    },
+  );
+
+  bool get routesConnections => scope != RuleScope.dns;
+  bool get routesDns => supportsDns && scope != RuleScope.connection;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -453,6 +476,8 @@ class RoutingRule {
     'logic': logic.name,
     'conditions': conditions.map((e) => e.toJson()).toList(),
     'builtInId': builtInId,
+    if (scope != RuleScope.automatic) 'scope': scope.name,
+    if (resolver != null) 'resolver': resolver!.toJson(),
   };
 
   factory RoutingRule.fromJson(Map<String, dynamic> json) {
@@ -460,6 +485,8 @@ class RoutingRule {
       'direct' => RuleTarget.direct,
       'block' => RuleTarget.block,
       'node' => RuleTarget.node,
+      'physical' => RuleTarget.physical,
+      'wireGuard' => RuleTarget.wireGuard,
       // Legacy manual and automatic groups now follow the current proxy mode.
       _ => RuleTarget.proxy,
     };
@@ -486,60 +513,33 @@ class RoutingRule {
           .map((e) => RuleCondition.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
       builtInId: json['builtInId'] as String?,
+      scope: RuleScope.values.asNameMap()[json['scope']] ?? RuleScope.automatic,
+      resolver: switch (json['resolver']) {
+        final Map value => RuleResolver.fromJson(value),
+        _ => null,
+      },
     );
   }
 }
 
-enum DnsUpstreamRouting { direct, followRules }
+class RuleResolver {
+  const RuleResolver(this.server, {this.address = '', this.backup = ''});
 
-enum DnsMatch { domain, domainSuffix, domainKeyword, domainRegex }
-
-enum DnsTarget { direct, proxy, custom }
-
-class DnsRule {
-  const DnsRule({
-    required this.match,
-    required this.value,
-    required this.target,
-    this.server = '',
-    this.address = '',
-    this.backup = '',
-    this.enabled = true,
-  });
-
-  final DnsMatch match;
-  final String value;
-  final DnsTarget target;
   final String server;
   final String address;
   final String backup;
-  final bool enabled;
 
-  Map<String, dynamic> toJson() => {
-    'match': match.name,
-    'value': value,
-    'target': target.name,
-    if (server.isNotEmpty) 'server': server,
+  Map<String, String> toJson() => {
+    'server': server,
     if (address.isNotEmpty) 'address': address,
     if (backup.isNotEmpty) 'backup': backup,
-    'enabled': enabled,
   };
 
-  static DnsRule? fromJson(Map json) {
-    final match = DnsMatch.values.asNameMap()[json['match']];
-    final target = DnsTarget.values.asNameMap()[json['target']];
-    final value = json['value'];
-    if (match == null || target == null || value is! String) return null;
-    return DnsRule(
-      match: match,
-      value: value,
-      target: target,
-      server: json['server'] is String ? json['server'] as String : '',
-      address: json['address'] is String ? json['address'] as String : '',
-      backup: json['backup'] is String ? json['backup'] as String : '',
-      enabled: json['enabled'] != false,
-    );
-  }
+  factory RuleResolver.fromJson(Map json) => RuleResolver(
+    json['server'] as String? ?? '',
+    address: json['address'] as String? ?? '',
+    backup: json['backup'] as String? ?? '',
+  );
 }
 
 class DnsSettings {
@@ -547,11 +547,9 @@ class DnsSettings {
     this.directServer = defaultDirectServer,
     this.proxyServer = defaultProxyServer,
     this.strategy = 'prefer_ipv4',
-    this.dnsRouting = true,
     this.sniff = true,
     this.reverseMapping = true,
     this.timeout = '10s',
-    this.upstreamRouting = DnsUpstreamRouting.direct,
     this.bootstrapServerOverride = '',
     this.bootstrapAddress = '',
     this.nodeBootstrapServer = '',
@@ -562,7 +560,6 @@ class DnsSettings {
     this.proxyBackup = '',
     this.directAddress = '',
     this.proxyAddress = '',
-    this.rules = const [],
   });
 
   static const defaultDirectServer = 'https://dns.alidns.com/dns-query';
@@ -575,11 +572,9 @@ class DnsSettings {
   String directServer;
   String proxyServer;
   String strategy;
-  bool dnsRouting;
   bool sniff;
   bool reverseMapping;
   String timeout;
-  DnsUpstreamRouting upstreamRouting;
   String bootstrapServerOverride;
   String bootstrapAddress;
   String nodeBootstrapServer;
@@ -590,17 +585,14 @@ class DnsSettings {
   String proxyBackup;
   String directAddress;
   String proxyAddress;
-  List<DnsRule> rules;
 
   Map<String, dynamic> toJson() => {
     'directServer': directServer,
     'proxyServer': proxyServer,
     'strategy': strategy,
-    'dnsRouting': dnsRouting,
     'sniff': sniff,
     'reverseMapping': reverseMapping,
     'timeout': timeout,
-    'upstreamRouting': upstreamRouting.name,
     if (bootstrapServerOverride.isNotEmpty)
       'bootstrapServer': bootstrapServerOverride,
     if (bootstrapAddress.isNotEmpty) 'bootstrapAddress': bootstrapAddress,
@@ -615,7 +607,6 @@ class DnsSettings {
     if (proxyBackup.isNotEmpty) 'proxyBackup': proxyBackup,
     if (directAddress.isNotEmpty) 'directAddress': directAddress,
     if (proxyAddress.isNotEmpty) 'proxyAddress': proxyAddress,
-    if (rules.isNotEmpty) 'rules': rules.map((rule) => rule.toJson()).toList(),
   };
 
   factory DnsSettings.fromJson(Map<String, dynamic> json) {
@@ -623,13 +614,9 @@ class DnsSettings {
       directServer: json['directServer'] as String? ?? defaultDirectServer,
       proxyServer: json['proxyServer'] as String? ?? defaultProxyServer,
       strategy: json['strategy'] as String? ?? 'prefer_ipv4',
-      dnsRouting: json['dnsRouting'] as bool? ?? true,
       sniff: json['sniff'] as bool? ?? true,
       reverseMapping: json['reverseMapping'] as bool? ?? true,
       timeout: json['timeout'] as String? ?? '10s',
-      upstreamRouting:
-          DnsUpstreamRouting.values.asNameMap()[json['upstreamRouting']] ??
-          DnsUpstreamRouting.direct,
       bootstrapServerOverride: json['bootstrapServer'] as String? ?? '',
       bootstrapAddress: json['bootstrapAddress'] as String? ?? '',
       nodeBootstrapServer: json['nodeBootstrapServer'] as String? ?? '',
@@ -640,15 +627,6 @@ class DnsSettings {
       proxyBackup: json['proxyBackup'] as String? ?? '',
       directAddress: json['directAddress'] as String? ?? '',
       proxyAddress: json['proxyAddress'] as String? ?? '',
-      rules: switch (json['rules']) {
-        final List items =>
-          items
-              .whereType<Map>()
-              .map(DnsRule.fromJson)
-              .whereType<DnsRule>()
-              .toList(),
-        _ => const [],
-      },
     );
   }
 }
@@ -1034,8 +1012,6 @@ class AppSnapshot {
     required this.settings,
     required this.subscriptions,
     List<RoutingRule>? rules,
-    this.advancedJson = const {},
-    this.inactiveAdvancedJson,
     this.customConfig = '',
     this.useCustomConfig = false,
     this.installedAt,
@@ -1046,6 +1022,7 @@ class AppSnapshot {
     this.wireGuardProfiles = const [],
     List<WireGuardGroup>? wireGuardGroups,
     this.nodeGroupOrder = const [],
+    this.wireGuardSplit = false,
   }) : rules = rules ?? [],
        chainProxyEnabled =
            chainProxyEnabled ?? outboundMode == OutboundMode.wireGuardProxy,
@@ -1061,22 +1038,16 @@ class AppSnapshot {
   AppSettings settings;
   List<Subscription> subscriptions;
   List<RoutingRule> rules;
-  Map<String, dynamic> advancedJson;
-  Map<String, dynamic>? inactiveAdvancedJson;
   String customConfig;
   bool useCustomConfig;
-  Map<String, dynamic> get advancedJsonDraft =>
-      inactiveAdvancedJson ?? advancedJson;
-  AdvancedConfigMode get advancedConfigMode => useCustomConfig
-      ? AdvancedConfigMode.override
-      : inactiveAdvancedJson != null
-      ? AdvancedConfigMode.off
-      : AdvancedConfigMode.extension;
+  AdvancedConfigMode get advancedConfigMode =>
+      useCustomConfig ? AdvancedConfigMode.override : AdvancedConfigMode.off;
   DateTime? installedAt;
   bool chainProxyEnabled;
   StandaloneOutbound standaloneOutbound;
   List<WireGuardGroup> wireGuardGroups;
   List<String> nodeGroupOrder;
+  bool wireGuardSplit;
 
   static String subscriptionGroupKey(String id) => 'subscription:$id';
   static String wireGuardGroupKey(String id) => 'wireguard:$id';
@@ -1119,7 +1090,7 @@ class AppSnapshot {
     return null;
   }
 
-  static const formatVersion = 2;
+  static const formatVersion = 3;
 
   List<ProxyNode> get allNodes => [
     for (final sub in subscriptions) ...sub.nodes,
@@ -1164,14 +1135,12 @@ class AppSnapshot {
     'settings': settings.toJson(),
     'subscriptions': subscriptions.map((e) => e.toJson()).toList(),
     'rules': rules.map((e) => e.toJson()).toList(),
-    'advancedJson': advancedJson,
-    // Older releases read only the active JSON and will keep a paused extension off.
-    'inactiveAdvancedJson': ?inactiveAdvancedJson,
     'customConfig': customConfig,
     'useCustomConfig': useCustomConfig,
     'outboundMode': outboundMode.name,
-    'chainProxyEnabled': chainProxyEnabled,
-    'standaloneOutbound': standaloneOutbound.name,
+    if (wireGuardSplit) 'wireGuardSplit': true,
+    if (chainProxyEnabled && standaloneOutbound == StandaloneOutbound.wireGuard)
+      'standaloneOutbound': standaloneOutbound.name,
     'wireGuardGroups': wireGuardGroups.map((group) => group.toJson()).toList(),
     if (nodeGroupOrder.isNotEmpty) 'nodeGroupOrder': nodeGroupOrder,
     'wireGuardProfileId': wireGuardProfileId,
@@ -1180,13 +1149,14 @@ class AppSnapshot {
   };
 
   factory AppSnapshot.fromJson(Map<String, dynamic> json) {
+    final legacy = json['version'] == 2;
+    if (legacy) return _migrateRouting(json);
     if (json['version'] != formatVersion) {
       throw const FormatException('不支持的数据格式版本');
     }
     if (json['settings'] is! Map ||
         json['subscriptions'] is! List ||
-        json['rules'] is! List ||
-        json['advancedJson'] is! Map) {
+        json['rules'] is! List) {
       throw const FormatException('状态数据结构无效');
     }
 
@@ -1217,17 +1187,13 @@ class AppSnapshot {
           )
           .toList(),
       rules: rules,
-      advancedJson: Map<String, dynamic>.from(json['advancedJson'] as Map),
-      inactiveAdvancedJson: json['inactiveAdvancedJson'] is Map
-          ? Map<String, dynamic>.from(json['inactiveAdvancedJson'] as Map)
-          : null,
       customConfig: json['customConfig'] as String? ?? '',
       useCustomConfig: json['useCustomConfig'] as bool? ?? false,
       outboundMode: OutboundMode.values.firstWhere(
         (mode) => mode.name == json['outboundMode'],
         orElse: () => OutboundMode.proxy,
       ),
-      chainProxyEnabled: json['chainProxyEnabled'] as bool?,
+      wireGuardSplit: json['wireGuardSplit'] == true,
       standaloneOutbound: StandaloneOutbound.values
           .where((mode) => mode.name == json['standaloneOutbound'])
           .firstOrNull,
@@ -1252,6 +1218,108 @@ class AppSnapshot {
           .toList(),
       installedAt: DateTime.tryParse(json['installedAt'] as String? ?? ''),
     );
+  }
+
+  static AppSnapshot _migrateRouting(Map<String, dynamic> json) {
+    final settings = Map<String, dynamic>.from(json['settings'] as Map);
+    final oldDns = Map<String, dynamic>.from(
+      settings['dns'] as Map? ?? const {},
+    );
+    final dnsWasSplit = oldDns['dnsRouting'] != false;
+    settings['autoConnect'] = false;
+    final standalone =
+        json['standaloneOutbound'] == 'wireGuard' ||
+        json['outboundMode'] == 'wireGuard';
+    final chain =
+        json['chainProxyEnabled'] as bool? ??
+        json['outboundMode'] == 'wireGuardProxy';
+    var split = false;
+    if (standalone && !chain) {
+      final profiles = (json['wireGuardProfiles'] as List? ?? [])
+          .whereType<Map>();
+      final selected = profiles
+          .where((value) => value['id'] == json['wireGuardProfileId'])
+          .firstOrNull;
+      if (selected != null) {
+        try {
+          final profile = WireGuardProfile.fromJson(
+            Map<String, dynamic>.from(selected),
+          ).parse();
+          split = !profile.allowedIps.any((prefix) => prefix.endsWith('/0'));
+        } on FormatException {
+          // Keep the profile for editing and leave automatic connection disabled.
+          split = true;
+        }
+      }
+      settings['splitMode'] = (split ? SplitMode.rule : SplitMode.global).name;
+    }
+    final rules = <RoutingRule>[
+      if (dnsWasSplit) ..._migrateDnsRules(oldDns['rules']),
+      for (final raw in (json['rules'] as List? ?? []).whereType<Map>())
+        RoutingRule.fromJson({
+          ...raw,
+          if (!dnsWasSplit || raw['builtInId'] == null) 'scope': 'connection',
+        }),
+    ];
+    if (json['routingDefaultsVersion'] == null &&
+        !rules.any((rule) => rule.builtInId == _privateAddressRule.id)) {
+      rules.insert(0, _privateAddressRule.createRule());
+    }
+    settings['dns'] = DnsSettings.fromJson(oldDns).toJson();
+    return AppSnapshot.fromJson({
+      ...json,
+      'version': formatVersion,
+      'settings': settings,
+      'outboundMode':
+          (chain
+                  ? OutboundMode.wireGuardProxy
+                  : standalone
+                  ? OutboundMode.wireGuard
+                  : OutboundMode.proxy)
+              .name,
+      'wireGuardSplit': split,
+      'rules': rules.map((rule) => rule.toJson()).toList(),
+      'useCustomConfig': false,
+    });
+  }
+
+  static Iterable<RoutingRule> _migrateDnsRules(Object? items) sync* {
+    if (items is! List) return;
+    for (final (index, raw) in items.indexed) {
+      if (raw is! Map) continue;
+      final kind = RuleKind.values.asNameMap()[raw['match']];
+      final value = raw['value'];
+      final target = raw['target'];
+      if (value is! String ||
+          value.trim().isEmpty ||
+          !const {'direct', 'proxy', 'custom'}.contains(target)) {
+        continue;
+      }
+      switch (kind) {
+        case RuleKind.domain ||
+            RuleKind.domainSuffix ||
+            RuleKind.domainKeyword ||
+            RuleKind.domainRegex:
+          yield RoutingRule(
+            id: 'migrated-dns-$index',
+            name: value,
+            kind: kind!,
+            value: value,
+            target: target == 'direct' ? RuleTarget.direct : RuleTarget.proxy,
+            scope: RuleScope.dns,
+            enabled: raw['enabled'] != false,
+            resolver: target == 'custom' && raw['server'] is String
+                ? RuleResolver(
+                    raw['server'] as String,
+                    address: raw['address'] as String? ?? '',
+                    backup: raw['backup'] as String? ?? '',
+                  )
+                : null,
+          );
+        default:
+          continue;
+      }
+    }
   }
 
   factory AppSnapshot.empty() => AppSnapshot(

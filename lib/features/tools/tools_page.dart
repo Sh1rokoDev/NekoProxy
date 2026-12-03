@@ -12,7 +12,6 @@ import 'advanced_page.dart';
 import 'backup_page.dart';
 import 'config_page.dart';
 import 'connections_page.dart';
-import 'dns_page.dart';
 import 'ingress_page.dart';
 import 'logs_page.dart';
 import 'rule_sets_page.dart';
@@ -97,11 +96,6 @@ class ToolsPage extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             child: Column(
               children: [
-                _ToolTile(
-                  icon: Icons.dns_outlined,
-                  title: 'DNS',
-                  onTap: () => _push(context, const DnsPage()),
-                ),
                 _ToolTile(
                   icon: Icons.lan_outlined,
                   title: '本地监听与 TUN',

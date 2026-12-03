@@ -168,12 +168,12 @@ void main() {
       matching: find.byType(Switch),
     );
     expect(tester.widget<Switch>(tunSwitch).value, isFalse);
-    expect(find.text('仅接管代理流量'), findsOneWidget);
+    expect(find.text('仅 WireGuard'), findsOneWidget);
     await tester.tap(tunSwitch);
     await tester.pumpAndSettle();
     expect(storage.saved?.settings.tunEnabled, isTrue);
     expect(tester.widget<Switch>(tunSwitch).value, isTrue);
-    expect(find.text('按 AllowedIPs 路由'), findsOneWidget);
+    expect(find.text('仅 WireGuard'), findsOneWidget);
     await tester.tap(tunSwitch);
     await tester.pumpAndSettle();
     expect(storage.saved?.settings.tunEnabled, isFalse);
@@ -745,9 +745,7 @@ AllowedIPs = 0.0.0.0/0
 
   testWidgets('首页切换规则模式会保存并更新选中项，保存失败时恢复原模式', (tester) async {
     final storage = _Storage();
-    final controller = _ConnectedModeController()
-      ..running = true
-      ..storage = storage;
+    final controller = _Controller(android: true)..storage = storage;
     await showHome(tester, controller, const Size(390, 900));
     final card = find.byKey(const ValueKey(HomeCard.splitMode));
     Finder option(String label) =>
@@ -762,9 +760,8 @@ AllowedIPs = 0.0.0.0/0
     );
 
     await tester.tap(option('全局'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(storage.saved?.settings.splitMode, SplitMode.global);
-    expect(controller.restarts, 1);
     expect(
       tester.widget<SlidingSegmentedControl<SplitMode>>(control).selected,
       SplitMode.global,
@@ -772,10 +769,9 @@ AllowedIPs = 0.0.0.0/0
 
     storage.fail = true;
     await tester.tap(option('直连'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(controller.settings.splitMode, SplitMode.global);
-    expect(controller.restarts, 1);
-    expect(controller.error, startsWith('规则模式保存失败'));
+    expect(controller.error, isNotNull);
     expect(
       tester.widget<SlidingSegmentedControl<SplitMode>>(control).selected,
       SplitMode.global,
@@ -1148,15 +1144,6 @@ class _Controller extends AppController {
   bool get isAndroid => android;
   @override
   bool get supportsSystemProxy => !android;
-}
-
-class _ConnectedModeController extends _Controller {
-  _ConnectedModeController() : super(android: true);
-
-  int restarts = 0;
-
-  @override
-  Future<void> restartCore() async => restarts++;
 }
 
 class _TakeoverController extends _Controller {

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nekoproxy/data/app_storage.dart';
 import 'package:nekoproxy/domain/models.dart';
@@ -96,6 +97,61 @@ void main() {
       await paths.stateKeyFile.writeAsString(originalKey);
       expect((await storage.load()).warning, isNull);
       await storage.save(AppSnapshot.empty());
+    });
+
+    test('旧路由状态升级一次并保留原加密副本', () async {
+      final legacy =
+          (AppSnapshot.empty()
+                ..subscriptions.add(
+                  Subscription(
+                    id: 'keep',
+                    name: '原分组',
+                    nodes: [
+                      ProxyNode(
+                        id: 'node',
+                        tag: 'node',
+                        name: '原节点',
+                        outbound: {'type': 'http'},
+                      ),
+                    ],
+                  ),
+                ))
+              .toJson()
+            ..['version'] = 2;
+      legacy['settings']['autoConnect'] = true;
+      legacy['settings']['dns'] = {
+        'rules': [
+          {'match': 'domain', 'value': 'old.test', 'target': 'direct'},
+        ],
+      };
+      final key = List<int>.filled(32, 3);
+      await paths.stateKeyFile.writeAsString(base64Encode(key));
+      final encrypted = await AesGcm.with256bits().encrypt(
+        utf8.encode(jsonEncode(legacy)),
+        secretKey: SecretKey(key),
+      );
+      final original = jsonEncode({
+        'encrypted': true,
+        'version': 2,
+        'nonce': base64Encode(encrypted.nonce),
+        'cipher': base64Encode(encrypted.cipherText),
+        'mac': base64Encode(encrypted.mac.bytes),
+      });
+      await paths.stateFile.writeAsString(original);
+      final first = await storage.load();
+      expect(first.migrated, isTrue);
+      expect(first.snapshot.subscriptions.single.nodes.single.id, 'node');
+      expect(first.snapshot.rules.first.scope, RuleScope.dns);
+      expect(first.snapshot.settings.autoConnect, isFalse);
+      expect(
+        await File('${paths.stateFile.path}.routing-v2').readAsString(),
+        original,
+      );
+      final current = await paths.stateFile.readAsString();
+      final second = await storage.load();
+      expect(second.migrated, isFalse);
+      expect(second.snapshot.toJson(), first.snapshot.toJson());
+      expect(await paths.stateFile.readAsString(), current);
     });
 
     test('后台读取大状态时保留设置和原有的重复节点清理规则', () async {

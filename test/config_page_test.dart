@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nekoproxy/app/app_scope.dart';
 import 'package:nekoproxy/app/theme.dart';
-import 'package:nekoproxy/app/widgets.dart';
 import 'package:nekoproxy/data/app_storage.dart';
 import 'package:nekoproxy/domain/config_compiler.dart';
 import 'package:nekoproxy/domain/models.dart';
@@ -28,6 +27,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('覆盖'));
+    await tester.pumpAndSettle();
     final format = find.ancestor(
       of: find.text('格式化'),
       matching: find.byType(OutlinedButton),
@@ -38,48 +39,36 @@ void main() {
     );
   });
 
-  test('旧配置按原有启用状态恢复，保存失败时恢复原模式和文本', () async {
-    final prior = AppSnapshot.empty()
-      ..advancedJson = {
+  test('旧路由扩展不再生效，完整配置草稿保留', () async {
+    final prior = AppSnapshot.empty().toJson()
+      ..['version'] = 2
+      ..['advancedJson'] = {
         'log': {'level': 'info'},
       }
-      ..customConfig = '{"outbounds":[]}';
-    final storage = _MemoryStorage(fail: true);
+      ..['customConfig'] = '{"outbounds":[]}'
+      ..['useCustomConfig'] = true;
     final controller = AppController()
-      ..snapshot = AppSnapshot.fromJson(prior.toJson())
-      ..storage = storage;
+      ..snapshot = AppSnapshot.fromJson(prior)
+      ..storage = _MemoryStorage(fail: true);
     addTearDown(controller.dispose);
-
-    expect(
-      controller.snapshot.advancedConfigMode,
-      AdvancedConfigMode.extension,
-    );
-    prior.useCustomConfig = true;
-    expect(
-      AppSnapshot.fromJson(prior.toJson()).advancedConfigMode,
-      AdvancedConfigMode.override,
-    );
+    expect(controller.snapshot.advancedConfigMode, AdvancedConfigMode.off);
+    expect(controller.snapshot.customConfig, prior['customConfig']);
     await expectLater(
       controller.saveAdvancedConfig(AdvancedConfigMode.override, '{}'),
       throwsFormatException,
     );
     await expectLater(
-      controller.saveAdvancedConfig(AdvancedConfigMode.off, ''),
+      controller.saveAdvancedConfig(
+        AdvancedConfigMode.override,
+        '{"outbounds":[]}',
+      ),
       throwsStateError,
     );
-    expect(
-      controller.snapshot.toJson(),
-      isNot(contains('inactiveAdvancedJson')),
-    );
-    expect(
-      controller.snapshot.advancedConfigMode,
-      AdvancedConfigMode.extension,
-    );
-    expect(controller.snapshot.advancedJson, prior.advancedJson);
-    expect(controller.snapshot.customConfig, prior.customConfig);
+    expect(controller.snapshot.advancedConfigMode, AdvancedConfigMode.off);
+    expect(controller.snapshot.customConfig, prior['customConfig']);
   });
 
-  testWidgets('标题栏切换扩展、覆盖和关闭，悬浮按钮应用所选模式', (tester) async {
+  testWidgets('窄屏可启用完整 JSON，再切回托管路由', (tester) async {
     await tester.binding.setSurfaceSize(const Size(320, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final storage = _MemoryStorage();
@@ -87,131 +76,30 @@ void main() {
     addTearDown(controller.dispose);
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(splashFactory: InkRipple.splashFactory),
-        home: const SizedBox.shrink(),
+        home: AppScope(controller: controller, child: const ConfigPage()),
       ),
     );
-    tester
-        .state<NavigatorState>(find.byType(Navigator))
-        .push(
-          MaterialPageRoute<void>(
-            builder: (_) =>
-                AppScope(controller: controller, child: const ConfigPage()),
-          ),
-        );
-    await tester.pumpAndSettle();
-
-    final editor = find.byType(TextField);
-    final format = find.text('格式化');
-    final validate = find.text('校验');
-    final save = find.text('保存并应用');
-    final formatPosition = tester.getTopLeft(format);
-    final validatePosition = tester.getTopLeft(validate);
-    final savePosition = tester.getTopLeft(save);
-    final editorBottom = tester.getBottomLeft(editor).dy;
-    final title = find.text('高级配置');
-    final toggle = find.descendant(
-      of: find.byType(AppBar),
-      matching: find.byType(SlidingSegmentedControl<AdvancedConfigMode>),
-    );
-    expect(tester.getCenter(toggle).dy, closeTo(tester.getCenter(title).dy, 1));
-    expect(
-      tester.getRect(toggle).left,
-      greaterThan(tester.getRect(title).right),
-    );
-    expect(tester.getRect(toggle).right, closeTo(320 - 24, 1));
-    final closeX = tester.getCenter(find.text('关闭')).dx;
-    final extensionX = tester.getCenter(find.text('扩展')).dx;
-    final overrideX = tester.getCenter(find.text('覆盖')).dx;
-    expect(closeX, lessThan(extensionX));
-    expect(extensionX, lessThan(overrideX));
-    final fab = tester.getRect(find.byType(FloatingActionButton));
-    expect(fab.right, closeTo(tester.getRect(editor).right, 1));
-    expect(fab.bottom, closeTo(784, 1));
-    expect(find.text('与生成的配置合并'), findsNothing);
-    expect(find.byType(Switch), findsNothing);
-    await tester.enterText(editor, '{"log":{"level":"info"}}');
-    expect(storage.writes, 0);
-    expect(controller.snapshot.advancedJson, isEmpty);
-    await tester.tap(save);
-    await tester.pump();
-    expect(storage.writes, 1);
-    expect(controller.snapshot.advancedJson, {
-      'log': {'level': 'info'},
-    });
-    ScaffoldMessenger.of(tester.element(editor)).removeCurrentSnackBar();
-
+    expect(find.text('扩展'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
     await tester.tap(find.text('覆盖'));
     await tester.pumpAndSettle();
-    expect(tester.getTopLeft(format).dy, formatPosition.dy);
-    expect(tester.getTopLeft(validate).dy, validatePosition.dy);
-    expect(tester.getTopLeft(save), savePosition);
-    expect(tester.getBottomLeft(editor).dy, editorBottom);
-    expect(find.text('使用完整的 sing-box 配置'), findsNothing);
-    expect(find.text('载入完整配置'), findsOneWidget);
-    expect(find.byType(Switch), findsNothing);
-    expect(
-      tester.getCenter(find.text('载入完整配置')).dy,
-      closeTo(tester.getCenter(format).dy, 1),
-    );
-    expect(
-      tester.getCenter(validate).dy,
-      closeTo(tester.getCenter(format).dy, 1),
-    );
-    expect(
-      controller.snapshot.advancedConfigMode,
-      AdvancedConfigMode.extension,
-    );
-
-    await tester.binding.setSurfaceSize(const Size(360, 800));
-    await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.rule_rounded), findsOneWidget);
-    final load = find.text('载入完整配置');
-    final formatBounds = tester.getRect(format);
-    for (final label in [validate, load]) {
-      final bounds = tester.getRect(label);
-      expect(bounds.height, closeTo(formatBounds.height, 0.01));
-      expect(bounds.center.dy, closeTo(formatBounds.center.dy, 0.01));
-    }
-
+    final editor = find.byType(TextField);
     await tester.enterText(editor, '{"outbounds":[]}');
+    expect(storage.writes, 0);
+    await tester.tap(find.text('保存并应用'));
+    await tester.pumpAndSettle();
     expect(storage.writes, 1);
-    expect(controller.snapshot.useCustomConfig, isFalse);
-    await tester.tap(save);
-    await tester.pump();
-    expect(storage.writes, 2);
-    expect(controller.snapshot.customConfig, '{"outbounds":[]}');
-    expect(controller.snapshot.useCustomConfig, isTrue);
-    expect(controller.snapshot.advancedJson, isEmpty);
+    expect(controller.snapshot.advancedConfigMode, AdvancedConfigMode.override);
+    expect(find.text('载入完整配置'), findsOneWidget);
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
-    expect(editor, findsNothing);
-    expect(controller.snapshot.advancedConfigMode, AdvancedConfigMode.override);
-    await tester.tap(save);
+    await tester.tap(find.text('保存并应用'));
     await tester.pumpAndSettle();
-    final saved = AppSnapshot.fromJson(controller.snapshot.toJson());
-    expect(saved.advancedConfigMode, AdvancedConfigMode.off);
-    expect(saved.advancedJson, isEmpty);
-    expect(saved.customConfig, '{"outbounds":[]}');
-    expect(saved.advancedJsonDraft, {
-      'log': {'level': 'info'},
-    });
-    await tester.tap(find.text('扩展'));
-    await tester.pumpAndSettle();
-    expect(
-      tester.widget<TextField>(editor).controller?.text,
-      '{"log":{"level":"info"}}',
-    );
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(
-      controller.snapshot.advancedConfigMode,
-      AdvancedConfigMode.extension,
-    );
-    expect(controller.snapshot.advancedJson['log'], {'level': 'info'});
+    expect(storage.writes, 2);
+    expect(controller.snapshot.advancedConfigMode, AdvancedConfigMode.off);
+    expect(controller.snapshot.customConfig, '{"outbounds":[]}');
     expect(tester.takeException(), isNull);
   });
-
   testWidgets('配置预览和剪贴板共用脱敏结果，真实配置不受影响', (tester) async {
     final controller = _ConfigController();
     addTearDown(controller.dispose);
@@ -307,9 +195,6 @@ void main() {
     final controller = AppController();
     addTearDown(controller.dispose);
     final lines = List.generate(120, (index) => '  "field$index": $index');
-    controller.snapshot.advancedJson = {
-      for (var index = 0; index < lines.length; index++) 'field$index': index,
-    };
     controller.snapshot.customConfig = '{\n${lines.join(',\n')}\n}';
     await tester.pumpWidget(
       MaterialApp(
@@ -324,7 +209,7 @@ void main() {
     );
     final toolbar = find.text('格式化');
     final save = find.text('保存并应用');
-    for (final tab in ['扩展', '覆盖']) {
+    for (final tab in ['覆盖']) {
       await tester.tap(find.text(tab));
       await tester.pumpAndSettle();
       final bounds = tester.getRect(editor);

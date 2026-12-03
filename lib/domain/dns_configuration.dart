@@ -111,44 +111,6 @@ String dnsPinnedAddress(String value) {
   return address.address;
 }
 
-({String key, String value}) dnsRuleCondition(DnsRule rule) {
-  final value = rule.value.trim();
-  if (value.isEmpty) throw const FormatException('域名规则的匹配值不能为空');
-  return switch (rule.match) {
-    DnsMatch.domain => (key: 'domain', value: dnsDomain(value)),
-    DnsMatch.domainSuffix => (key: 'domain_suffix', value: dnsDomain(value)),
-    DnsMatch.domainKeyword => (
-      key: 'domain_keyword',
-      value: value.toLowerCase(),
-    ),
-    DnsMatch.domainRegex => (key: 'domain_regex', value: rule.value),
-  };
-}
-
-/// Whether a query result should mention that configured DNS rules are off.
-bool shouldWarnAboutInactiveDnsRules(List<DnsRule> rules, String host) {
-  final domain = dnsDomain(host);
-  for (final rule in rules) {
-    if (!rule.enabled) continue;
-    try {
-      final condition = dnsRuleCondition(rule);
-      final value = condition.value;
-      final matches = switch (rule.match) {
-        DnsMatch.domain => domain == value,
-        DnsMatch.domainSuffix => domain == value || domain.endsWith('.$value'),
-        DnsMatch.domainKeyword => domain.contains(value),
-        // Report the general warning without evaluating a Go pattern in Dart.
-        DnsMatch.domainRegex => true,
-      };
-      if (matches) return true;
-    } on FormatException {
-      // Skip malformed conditions from older settings.
-      continue;
-    }
-  }
-  return false;
-}
-
 void validateDnsEdit(DnsSettings settings, DnsSettings previous) {
   void verifyBackup(String value, {bool bootstrap = false}) {
     if (value.isEmpty) return;
@@ -194,21 +156,6 @@ void validateDnsEdit(DnsSettings settings, DnsSettings previous) {
     final parsed = DnsEndpoint.parse(endpoint);
     if (parsed.isLocal || parsed.needsResolution != address.isNotEmpty) {
       throw const FormatException('引导 DNS 须使用 IP，或同时填写主机名和连接 IP');
-    }
-  }
-  for (final (index, rule) in settings.rules.indexed) {
-    try {
-      dnsRuleCondition(rule);
-      if (rule.target != DnsTarget.custom) continue;
-      final endpoint = DnsEndpoint.parse(rule.server);
-      verifyBackup(rule.backup);
-      if (endpoint.isLocal ||
-          (dnsPinnedAddress(rule.address).isNotEmpty &&
-              !endpoint.needsResolution)) {
-        throw const FormatException('自定义 DNS 须有明确上游，连接 IP 仅用于域名形式的地址');
-      }
-    } on FormatException catch (error) {
-      throw FormatException('第 ${index + 1} 条 DNS 规则：${error.message}');
     }
   }
   if (settings.timeout != previous.timeout &&

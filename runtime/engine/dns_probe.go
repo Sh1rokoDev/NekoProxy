@@ -30,6 +30,7 @@ type observedDNSOptions struct {
 	Server   string `json:"server"`
 	Fallback string `json:"fallback,omitempty"`
 	Rule     int    `json:"rule,omitempty"`
+	RuleID   string `json:"rule_id,omitempty"`
 }
 
 type observedDNS struct {
@@ -38,6 +39,7 @@ type observedDNS struct {
 	server   string
 	fallback string
 	rule     int
+	ruleID   string
 }
 
 func newObservedDNS(ctx context.Context, _ log.ContextLogger, tag string, opts observedDNSOptions) (adapter.DNSTransport, error) {
@@ -48,7 +50,7 @@ func newObservedDNS(ctx context.Context, _ log.ContextLogger, tag string, opts o
 	if opts.Fallback != "" {
 		dependencies = append(dependencies, opts.Fallback)
 	}
-	return &observedDNS{dns.NewTransportAdapter(dnsObservedType, tag, dependencies), ctx, opts.Server, opts.Fallback, opts.Rule}, nil
+	return &observedDNS{dns.NewTransportAdapter(dnsObservedType, tag, dependencies), ctx, opts.Server, opts.Fallback, opts.Rule, opts.RuleID}, nil
 }
 
 func (*observedDNS) Start(adapter.StartStage, *adapter.Scope) error { return nil }
@@ -60,6 +62,7 @@ func (d *observedDNS) primary(ctx context.Context) (adapter.DNSTransport, error)
 		trace.mu.Lock()
 		if d.rule > 0 {
 			trace.result.Rule = d.rule
+			trace.result.RuleID = d.ruleID
 		} else if trace.result.Server == "" {
 			trace.result.Server = d.Tag()
 		}
@@ -169,6 +172,9 @@ type DNSProbeResult struct {
 	Error    string   `json:"error,omitempty"`
 	IPs      []string `json:"ips,omitempty"`
 	Rule     int      `json:"rule,omitempty"`
+	RuleID   string   `json:"rule_id,omitempty"`
+	Address  string   `json:"address,omitempty"`
+	Detours  []string `json:"detours,omitempty"`
 }
 
 type dnsProbeKey struct{}
@@ -195,6 +201,13 @@ func (t *dnsProbeTrace) recordDetour(from, to string) {
 	if t.result.Outbound == "" || t.result.Outbound == from {
 		t.result.Outbound = to
 	}
+	for _, tag := range t.result.Detours {
+		if tag == to {
+			t.mu.Unlock()
+			return
+		}
+	}
+	t.result.Detours = append(t.result.Detours, to)
 	t.mu.Unlock()
 }
 

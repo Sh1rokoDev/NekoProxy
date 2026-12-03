@@ -1,11 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_scope.dart';
-import '../../app/dialogs.dart';
 import '../../app/header_fade.dart';
 import '../../app/widgets.dart';
 import '../../app/theme.dart';
-import '../../domain/dns_configuration.dart';
 import '../../domain/models.dart';
 import '../../state/app_controller.dart';
 
@@ -97,7 +95,7 @@ class _DnsPageState extends State<DnsPage> {
         !_testing &&
         !_saving;
     return HeaderScaffold(
-      title: const Text('DNS'),
+      title: const Text('路径解析器与诊断'),
       bottomActions: [
         FloatingActionButton.extended(
           heroTag: null,
@@ -125,7 +123,7 @@ class _DnsPageState extends State<DnsPage> {
                   if (!controller.dnsSettingsManaged)
                     const Padding(
                       padding: EdgeInsets.only(bottom: 16),
-                      child: Text('当前由完整自定义配置或独立 WireGuard 管理 DNS。'),
+                      child: Text('当前由完整自定义配置管理 DNS。'),
                     ),
                   SectionCard(
                     title: '解析服务器',
@@ -133,8 +131,45 @@ class _DnsPageState extends State<DnsPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _settingField(_direct, '直连 DNS', enabled: editable),
-                        _settingField(_proxy, '代理 DNS', enabled: editable),
+                        _settingField(
+                          _direct,
+                          '国内路径 DNS',
+                          enabled: editable,
+                          hint: 'WireGuard 路径可填写 local，使用配置中的 DNS',
+                        ),
+                        _settingField(_proxy, '代理路径 DNS', enabled: editable),
+                        if (controller.activeWireGuard != null)
+                          Wrap(
+                            spacing: 8,
+                            children: [
+                              if (!controller.snapshot.wireGuardSplit ||
+                                  controller.settings.splitMode ==
+                                      SplitMode.global)
+                                TextButton(
+                                  onPressed: editable
+                                      ? () => setState(() {
+                                          _direct.text = 'local';
+                                          _directIp.clear();
+                                        })
+                                      : null,
+                                  child: const Text('国内路径使用 WG 配置中的 DNS'),
+                                ),
+                              if (controller.outboundMode ==
+                                      OutboundMode.wireGuard &&
+                                  (!controller.snapshot.wireGuardSplit ||
+                                      controller.settings.splitMode ==
+                                          SplitMode.global))
+                                TextButton(
+                                  onPressed: editable
+                                      ? () => setState(() {
+                                          _proxy.text = 'local';
+                                          _proxyIp.clear();
+                                        })
+                                      : null,
+                                  child: const Text('代理路径使用 WG 配置中的 DNS'),
+                                ),
+                            ],
+                          ),
                         DropdownButtonFormField<String>(
                           isExpanded: true,
                           borderRadius: appMenuRadius,
@@ -183,25 +218,6 @@ class _DnsPageState extends State<DnsPage> {
                     child: Column(
                       children: [
                         SwitchRow(
-                          title: 'DNS 分流',
-                          value: _draft.dnsRouting,
-                          enabled: editable,
-                          onChanged: (value) =>
-                              setState(() => _draft.dnsRouting = value),
-                        ),
-                        SwitchRow(
-                          title: 'DNS 遵循路由',
-                          value:
-                              _draft.upstreamRouting ==
-                              DnsUpstreamRouting.followRules,
-                          enabled: editable,
-                          onChanged: (value) => setState(
-                            () => _draft.upstreamRouting = value
-                                ? DnsUpstreamRouting.followRules
-                                : DnsUpstreamRouting.direct,
-                          ),
-                        ),
-                        SwitchRow(
                           title: '协议嗅探',
                           value: _draft.sniff,
                           enabled: editable,
@@ -218,8 +234,6 @@ class _DnsPageState extends State<DnsPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  _ruleCard(editable: editable),
                   const SizedBox(height: 16),
                   _testCard(controller),
                 ],
@@ -387,262 +401,6 @@ class _DnsPageState extends State<DnsPage> {
     );
   }
 
-  Widget _ruleCard({required bool editable}) {
-    const ruleListRadius = BorderRadius.all(Radius.circular(12));
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final secondaryStyle = theme.textTheme.bodySmall?.copyWith(
-      color: colors.onSurfaceVariant,
-    );
-    final rules = _draft.rules;
-    return SectionCard(
-      title: 'DNS分流规则',
-      icon: Icons.rule_rounded,
-      trailing: TextButton.icon(
-        onPressed: editable ? _edit : null,
-        icon: const Icon(Icons.add_rounded, size: 18),
-        label: const Text('新增规则'),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Material(
-            color: colors.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: ruleListRadius,
-              side: BorderSide(color: colors.outlineVariant),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: rules.isEmpty
-                ? Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Text('暂无域名分流规则', style: secondaryStyle),
-                  )
-                : ReorderableListView.builder(
-                    primary: false,
-                    padding: EdgeInsets.zero,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    buildDefaultDragHandles: false,
-                    // The dragged row is drawn outside the list's rounded clip.
-                    proxyDecorator: (child, index, animation) =>
-                        ClipRRect(borderRadius: ruleListRadius, child: child),
-                    itemCount: rules.length,
-                    onReorderItem: (oldIndex, newIndex) {
-                      if (!editable || !identical(rules, _draft.rules)) {
-                        return;
-                      }
-                      _changeRules((rules) {
-                        final rule = rules.removeAt(oldIndex);
-                        rules.insert(newIndex, rule);
-                      });
-                    },
-                    itemBuilder: (context, index) {
-                      final rule = rules[index];
-                      return Material(
-                        key: ObjectKey(rule),
-                        color: colors.surface,
-                        child: Column(
-                          children: [
-                            _ruleTile(
-                              index,
-                              rule,
-                              editable: editable,
-                              reorderable: editable && rules.length > 1,
-                            ),
-                            if (index < rules.length - 1)
-                              const Divider(height: 1),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _ruleTile(
-    int index,
-    DnsRule rule, {
-    required bool editable,
-    required bool reorderable,
-  }) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final target = _targetLabel(rule.target);
-    final match = _matchLabel(rule.match);
-    final ruleMode = AppScope.of(context).settings.splitMode == SplitMode.rule;
-    final secondaryStyle = theme.textTheme.labelMedium?.copyWith(
-      color: colors.onSurfaceVariant,
-    );
-    return ListTile(
-      contentPadding: const EdgeInsetsDirectional.only(start: 12, end: 4),
-      horizontalTitleGap: 8,
-      minLeadingWidth: 28,
-      title: LayoutBuilder(
-        builder: (context, constraints) {
-          final labelWidth = constraints.maxWidth * 0.36;
-          return Row(
-            spacing: 6,
-            children: [
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: labelWidth),
-                child: SemanticsTooltipAnchor(
-                  tooltip: rule.target == DnsTarget.custom
-                      ? '$target · ${rule.server}'
-                      : target,
-                  excludeFromSemantics: rule.target != DnsTarget.custom,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: rule.enabled
-                          ? colors.secondaryContainer
-                          : colors.surfaceContainerHighest,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: (labelWidth / 8).clamp(0.0, 8.0),
-                        vertical: 2,
-                      ),
-                      child: Text(
-                        target,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: secondaryStyle?.copyWith(
-                          color: rule.enabled
-                              ? colors.onSecondaryContainer
-                              : colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: labelWidth),
-                child: Text(
-                  match,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: secondaryStyle,
-                ),
-              ),
-              Expanded(
-                child: Text(
-                  rule.value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    color: rule.enabled
-                        ? colors.onSurface
-                        : colors.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-      onTap: editable ? () => _edit(index: index) : null,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            container: true,
-            child: PopupMenuButton<String>(
-              enabled: editable,
-              tooltip: '域名规则操作',
-              onSelected: (action) {
-                switch (action) {
-                  case 'edit':
-                    _edit(index: index);
-                  case 'delete':
-                    _changeRules((rules) => rules.removeAt(index));
-                }
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(value: 'edit', child: Text('编辑')),
-                const PopupMenuItem(value: 'delete', child: Text('删除')),
-              ],
-            ),
-          ),
-          Semantics(
-            label: '启用第 ${index + 1} 条规则',
-            child: Switch(
-              value: rule.enabled,
-              inactiveThumbColor: colors.onSurfaceVariant,
-              inactiveTrackColor: colors.surfaceContainerHighest,
-              activeThumbColor: ruleMode ? null : colors.onSurfaceVariant,
-              activeTrackColor: ruleMode
-                  ? null
-                  : colors.surfaceContainerHighest,
-              onChanged: editable
-                  ? (enabled) => _changeRules(
-                      (rules) => rules[index] = DnsRule(
-                        match: rule.match,
-                        value: rule.value,
-                        target: rule.target,
-                        server: rule.server,
-                        address: rule.address,
-                        backup: rule.backup,
-                        enabled: enabled,
-                      ),
-                    )
-                  : null,
-            ),
-          ),
-        ],
-      ),
-      leading: Semantics(
-        label: '第 ${index + 1} 条规则',
-        child: ReorderableDragStartListener(
-          index: index,
-          enabled: reorderable,
-          child: MouseRegion(
-            cursor: reorderable ? SystemMouseCursors.grab : MouseCursor.defer,
-            child: SemanticsTooltipAnchor(
-              tooltip: reorderable ? '拖动调整顺序' : '',
-              child: SizedBox(
-                width: 28,
-                height: 48,
-                child: Icon(
-                  Icons.drag_indicator_rounded,
-                  color: reorderable
-                      ? colors.onSurfaceVariant
-                      : theme.disabledColor,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _edit({int? index}) async {
-    final rules = _draft.rules;
-    final rule = await showAppDialog<DnsRule>(
-      context: context,
-      builder: (_) => _DnsRuleDialog(rule: index == null ? null : rules[index]),
-    );
-    if (!mounted || rule == null) return;
-    _changeRules((rules) {
-      if (index == null) {
-        rules.add(rule);
-      } else {
-        rules[index] = rule;
-      }
-    });
-  }
-
-  void _changeRules(void Function(List<DnsRule>) change) {
-    final rules = List.of(_draft.rules);
-    change(rules);
-    setState(() => _draft.rules = rules);
-  }
-
   Future<void> _test(AppController controller) async {
     if (_testing || _saving || !controller.canTestDns) return;
     final host = _testHost.text;
@@ -653,29 +411,36 @@ class _DnsPageState extends State<DnsPage> {
     try {
       final result = await controller.testDns(host);
       if (!mounted) return;
-      final settings = controller.settings.dnsOrDefault;
-      final applied = settings.rules;
-      final rule = result.rule;
+      final rules = controller.snapshot.rules;
+      final ruleIndex = (result.rule ?? 0) - 1;
+      final rule = result.ruleId == null
+          ? ruleIndex >= 0 && ruleIndex < rules.length
+                ? rules[ruleIndex]
+                : null
+          : rules.where((item) => item.id == result.ruleId).firstOrNull;
       final error = result.error;
       final ruleMode = controller.settings.splitMode == SplitMode.rule;
       setState(
         () => _testResult = (
           fields: [
             if (result.outbound case final outbound?)
-              ('出口节点', controller.dnsOutboundLabel(outbound)),
+              (
+                '出口节点',
+                [
+                  for (final hop in result.detours.reversed)
+                    if (hop != outbound) controller.dnsOutboundLabel(hop),
+                  controller.dnsOutboundLabel(outbound),
+                ].join(' → '),
+              ),
             if (result.server case final server?)
-              ('服务器', _probeServerLabel(server, rule, applied)),
-            if (rule != null) ('命中规则', '第 $rule 条'),
+              ('服务器', _probeServerLabel(server, rule)),
+            if (result.upstreamAddress case final address?)
+              ('上游连接 IP', address),
+            if (rule != null) ('命中规则', rule.name),
             if (result.addresses.isNotEmpty)
               ('解析地址', result.addresses.join('\n')),
           ],
-          warning:
-              !ruleMode &&
-                  settings.dnsRouting &&
-                  (rule != null ||
-                      shouldWarnAboutInactiveDnsRules(applied, host))
-              ? '未启用规则模式，DNS分流规则不生效'
-              : null,
+          warning: ruleMode ? null : '当前模式使用默认路径的 DNS',
           error: error == null ? null : _probeMessage(result.stage, error),
         ),
       );
@@ -830,27 +595,28 @@ String _message(Exception error) =>
 
 String _probeMessage(String? stage, String error) => switch (stage) {
   'bootstrap' => '引导解析失败\n$error',
+  'allowed_ips' => 'WireGuard 无法承载实际拨号地址，请检查 AllowedIPs 和地址族\n$error',
   'route' => '上游连接被流量规则阻断\n$error',
   'connection' => '当前出站连接失败\n$error',
   _ => error,
 };
 
-String _probeServerLabel(String tag, int? rule, List<DnsRule> applied) {
-  const suffix = '-fallback';
-  final backup = tag.endsWith(suffix);
-  final server = backup ? tag.substring(0, tag.length - suffix.length) : tag;
-  final label = switch (server) {
-    'dns-direct' => '直连 DNS',
-    'dns-proxy' => '代理 DNS',
-    _
-        when rule != null &&
-            rule > 0 &&
-            rule <= applied.length &&
-            applied[rule - 1].target == DnsTarget.custom =>
-      applied[rule - 1].server,
-    _ => server,
-  };
-  return backup ? '$label 的备用服务器' : label;
+String _probeServerLabel(String tag, RoutingRule? rule) {
+  final label =
+      rule?.resolver?.server ??
+      switch (rule?.target) {
+        RuleTarget.direct || RuleTarget.physical => '国内路径 DNS',
+        RuleTarget.proxy ||
+        RuleTarget.wireGuard ||
+        RuleTarget.node => '代理路径 DNS',
+        _ =>
+          tag.startsWith('dns-direct')
+              ? '国内路径 DNS'
+              : tag.startsWith('dns-proxy')
+              ? '代理路径 DNS'
+              : tag,
+      };
+  return tag.endsWith('-fallback') ? '$label 的备用服务器' : label;
 }
 
 Widget _field(
@@ -868,112 +634,3 @@ Widget _field(
     onTapOutside: onTapOutside,
   ),
 );
-
-String _matchLabel(DnsMatch match) => switch (match) {
-  DnsMatch.domain => '域名',
-  DnsMatch.domainSuffix => '域名后缀',
-  DnsMatch.domainKeyword => '域名关键词',
-  DnsMatch.domainRegex => '域名正则',
-};
-
-String _targetLabel(DnsTarget target) => switch (target) {
-  DnsTarget.direct => '直连 DNS',
-  DnsTarget.proxy => '代理 DNS',
-  DnsTarget.custom => '自定义 DNS',
-};
-
-class _DnsRuleDialog extends StatefulWidget {
-  const _DnsRuleDialog({this.rule});
-  final DnsRule? rule;
-
-  @override
-  State<_DnsRuleDialog> createState() => _DnsRuleDialogState();
-}
-
-class _DnsRuleDialogState extends State<_DnsRuleDialog> {
-  late DnsMatch _match = widget.rule?.match ?? DnsMatch.domainSuffix;
-  late DnsTarget _target = widget.rule?.target ?? DnsTarget.direct;
-  late final _value = TextEditingController(text: widget.rule?.value);
-  late final _server = TextEditingController(text: widget.rule?.server);
-  late final _address = TextEditingController(text: widget.rule?.address);
-  late final _backup = TextEditingController(text: widget.rule?.backup);
-  String? _error;
-
-  @override
-  void dispose() {
-    _value.dispose();
-    _server.dispose();
-    _address.dispose();
-    _backup.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final rule = DnsRule(
-      match: _match,
-      value: _value.text,
-      target: _target,
-      server: _target == DnsTarget.custom ? _server.text.trim() : '',
-      address: _target == DnsTarget.custom ? _address.text.trim() : '',
-      backup: _target == DnsTarget.custom ? _backup.text.trim() : '',
-      enabled: widget.rule?.enabled ?? true,
-    );
-    try {
-      validateDnsEdit(DnsSettings(rules: [rule]), DnsSettings());
-      Navigator.pop(context, rule);
-    } on FormatException catch (error) {
-      setState(() => _error = error.message.toString());
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AppDialog(
-    title: Text(widget.rule == null ? '新增 DNS 规则' : '编辑 DNS 规则'),
-    content: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        DropdownButtonFormField<DnsMatch>(
-          initialValue: _match,
-          decoration: const InputDecoration(labelText: '匹配方式'),
-          items: [
-            for (final match in DnsMatch.values)
-              DropdownMenuItem(value: match, child: Text(_matchLabel(match))),
-          ],
-          onChanged: (match) => setState(() => _match = match ?? _match),
-        ),
-        const SizedBox(height: 12),
-        _field(_value, '匹配值'),
-        DropdownButtonFormField<DnsTarget>(
-          initialValue: _target,
-          decoration: const InputDecoration(labelText: '解析服务器'),
-          items: [
-            for (final target in DnsTarget.values)
-              DropdownMenuItem(
-                value: target,
-                child: Text(_targetLabel(target)),
-              ),
-          ],
-          onChanged: (target) => setState(() => _target = target ?? _target),
-        ),
-        if (_target == DnsTarget.custom) ...[
-          const SizedBox(height: 12),
-          _field(_server, '自定义 DNS 地址', hint: 'IP、主机名或加密 DNS URL'),
-          _field(_address, '连接 IP', hint: '选填，仍使用原域名验证证书'),
-          _field(_backup, '备用 DNS 地址'),
-        ],
-        if (_error case final error?)
-          Text(
-            error,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
-      ],
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('取消'),
-      ),
-      FilledButton(onPressed: _submit, child: const Text('确定')),
-    ],
-  );
-}

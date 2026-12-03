@@ -62,7 +62,7 @@ void main() {
   });
 
   testWidgets('底栏随按钮数量增宽，空间不足时均分可用宽度', (tester) async {
-    const labels = ['首页', '节点', '规则', '更多', '设置'];
+    const labels = ['首页', '节点', '路由', '更多', '设置'];
 
     Future<void> pumpDock(int count, double availableWidth) async {
       await tester.pumpWidget(
@@ -138,7 +138,7 @@ void main() {
     expect(tester.getRect(lastItem).bottom, lessThan(dock.top));
     expect(lastItem.hitTestable(), findsOneWidget);
 
-    await tester.tap(_destination('规则'));
+    await tester.tap(_destination('路由'));
     await _finishTransition(tester);
     final addRule = find.widgetWithText(FloatingActionButton, '添加');
     expect(tester.getRect(addRule).bottom, lessThan(dock.top));
@@ -325,7 +325,7 @@ void main() {
       matching: find.byKey(const ValueKey('segment-highlight')),
     );
     final resting = tester.getRect(lens);
-    final target = tester.getCenter(_destination('规则'));
+    final target = tester.getCenter(_destination('路由'));
     final pointer = await tester.startGesture(target);
     await tester.pumpAndSettle();
 

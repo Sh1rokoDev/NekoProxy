@@ -63,11 +63,34 @@ func (r *wireGuardRoute) addresses(ctx context.Context, dest M.Socksaddr) ([]net
 	if !dest.IsDomain() {
 		return nil, errors.New("missing WireGuard route destination")
 	}
-	resolver, ok := service.FromContext[adapter.DNSTransportManager](r.ctx).Transport(r.options.Resolver)
-	if !ok {
-		return nil, errors.New("WireGuard route DNS is unavailable")
+	var options adapter.DNSQueryOptions
+	if r.options.Resolver != "" {
+		resolver, ok := service.FromContext[adapter.DNSTransportManager](r.ctx).Transport(r.options.Resolver)
+		if !ok {
+			return nil, errors.New("WireGuard route DNS is unavailable")
+		}
+		options.Transport = resolver
 	}
-	return service.FromContext[adapter.DNSRouter](r.ctx).Lookup(ctx, dest.Fqdn, adapter.DNSQueryOptions{Transport: resolver})
+	return service.FromContext[adapter.DNSRouter](r.ctx).Lookup(ctx, dest.Fqdn, options)
+}
+
+func (r *wireGuardRoute) eligible(addresses []netip.Addr) ([]netip.Addr, error) {
+	if len(addresses) == 0 {
+		return nil, errors.New("WireGuard destination has no addresses")
+	}
+	if r.options.BlockUncovered || r.options.ProtectWindows {
+		var covered []netip.Addr
+		for _, address := range addresses {
+			if r.covered(address) {
+				covered = append(covered, address)
+			}
+		}
+		if len(covered) == 0 {
+			return nil, errors.New("destination is outside WireGuard AllowedIPs")
+		}
+		return covered, nil
+	}
+	return addresses, nil
 }
 
 func (r *wireGuardRoute) covered(address netip.Addr) bool {
@@ -99,8 +122,12 @@ func (r *wireGuardRoute) DialContext(ctx context.Context, network string, dest M
 	if err != nil {
 		return nil, err
 	}
-	if len(addresses) == 0 {
-		return nil, errors.New("WireGuard destination has no addresses")
+	addresses, err = r.eligible(addresses)
+	if err != nil {
+		if trace := probeTraceFrom(ctx); trace != nil {
+			trace.stage("allowed_ips")
+		}
+		return nil, err
 	}
 	covered := r.covered(addresses[0])
 	target, err := r.target(covered)
@@ -131,8 +158,12 @@ func (r *wireGuardRoute) ListenPacketWithDestination(ctx context.Context, dest M
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
-	if len(addresses) == 0 {
-		return nil, netip.Addr{}, errors.New("WireGuard destination has no addresses")
+	addresses, err = r.eligible(addresses)
+	if err != nil {
+		if trace := probeTraceFrom(ctx); trace != nil {
+			trace.stage("allowed_ips")
+		}
+		return nil, netip.Addr{}, err
 	}
 	address := addresses[0]
 	covered := r.covered(address)

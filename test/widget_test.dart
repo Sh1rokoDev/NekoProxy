@@ -111,9 +111,6 @@ void main() {
             target: RuleTarget.direct,
           ),
         ],
-        advancedJson: {
-          'log': {'level': 'debug'},
-        },
       );
       final restored = AppSnapshot.fromJson(snapshot.toJson());
       expect(restored.settings.theme, ThemePreference.dark);
@@ -133,7 +130,6 @@ void main() {
       expect(custom.kind, RuleKind.domainSuffix);
       expect(custom.target, RuleTarget.direct);
       expect(restored.rules, hasLength(1));
-      expect((restored.advancedJson['log'] as Map)['level'], 'debug');
     });
 
     test('logical conditions and built-in ids survive serialization', () {

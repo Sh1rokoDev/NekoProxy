@@ -29,8 +29,12 @@ class ConnectionCard extends StatelessWidget {
     final running = controller.running || controller.applyingTunTakeover;
     final busy = controller.busy || controller.applyingTunTakeover;
     final profile = controller.activeWireGuard;
-    final onlyWireGuard = controller.outboundMode == OutboundMode.wireGuard;
-    final node = onlyWireGuard ? null : controller.currentNode;
+    final direct =
+        !controller.snapshot.useCustomConfig &&
+        controller.settings.splitMode == SplitMode.direct;
+    final onlyWireGuard =
+        !direct && controller.outboundMode == OutboundMode.wireGuard;
+    final node = direct || onlyWireGuard ? null : controller.currentNode;
     String? endpoint;
     if (profile != null) {
       try {
@@ -40,7 +44,7 @@ class ConnectionCard extends StatelessWidget {
       }
     }
     final exitInfo = controller.exitInfo;
-    final chain = controller.chainProxyEnabled;
+    final chain = !direct && controller.chainProxyEnabled;
     final sideBySide =
         chain && MediaQuery.orientationOf(context) == Orientation.landscape;
     final wgSource = controller.snapshot.wireGuardGroups
@@ -67,8 +71,13 @@ class ConnectionCard extends StatelessWidget {
           : controller.settings.selectionMode == SelectionMode.auto
           ? Icons.bolt_outlined
           : Icons.touch_app_outlined,
-      label: onlyWireGuard
-          ? (controller.usesTun ? '按 AllowedIPs 路由' : '仅接管代理流量')
+      label: direct
+          ? '物理直连'
+          : onlyWireGuard
+          ? (controller.snapshot.wireGuardSplit &&
+                    controller.settings.splitMode == SplitMode.rule
+                ? 'WireGuard 部分网段'
+                : '仅 WireGuard')
           : chain
           ? '链式代理 · ${controller.currentGroupLabel}'
           : controller.currentGroupLabel,
@@ -115,8 +124,12 @@ class ConnectionCard extends StatelessWidget {
               type: 'SingBox',
               source: _sourceName(controller, node),
               level: chain ? '第二级' : null,
-              name: node?.name ?? (hasNodes ? '尚未选择节点' : '还没有节点'),
-              address: node == null
+              name: direct
+                  ? '物理网络'
+                  : node?.name ?? (hasNodes ? '尚未选择节点' : '还没有节点'),
+              address: direct
+                  ? '经系统当前网络连接'
+                  : node == null
                   ? (hasNodes ? '选择一个节点' : '导入订阅或节点')
                   : '${node.server}:${node.port}',
               region: region,

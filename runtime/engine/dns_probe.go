@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -26,23 +27,28 @@ import (
 
 const dnsObservedType = "neko-dns-observed"
 
+type dnsTransportOptionsKey struct{}
+
 type observedDNSOptions struct {
-	Server   string `json:"server"`
-	Fallback string `json:"fallback,omitempty"`
-	Rule     int    `json:"rule,omitempty"`
-	RuleID   string `json:"rule_id,omitempty"`
+	Server              string `json:"server"`
+	Fallback            string `json:"fallback,omitempty"`
+	Rule                int    `json:"rule,omitempty"`
+	RuleID              string `json:"rule_id,omitempty"`
+	KeepWireGuardBranch bool   `json:"keep_wireguard_branch,omitempty"`
 }
 
 type observedDNS struct {
 	dns.TransportAdapter
-	ctx      context.Context
-	server   string
-	fallback string
-	rule     int
-	ruleID   string
+	ctx                 context.Context
+	logger              log.ContextLogger
+	server              string
+	fallback            string
+	rule                int
+	ruleID              string
+	keepWireGuardBranch bool
 }
 
-func newObservedDNS(ctx context.Context, _ log.ContextLogger, tag string, opts observedDNSOptions) (adapter.DNSTransport, error) {
+func newObservedDNS(ctx context.Context, logger log.ContextLogger, tag string, opts observedDNSOptions) (adapter.DNSTransport, error) {
 	if opts.Server == "" || opts.Server == tag || opts.Fallback == tag || opts.Fallback == opts.Server {
 		return nil, errors.New("invalid DNS transport reference")
 	}
@@ -50,7 +56,11 @@ func newObservedDNS(ctx context.Context, _ log.ContextLogger, tag string, opts o
 	if opts.Fallback != "" {
 		dependencies = append(dependencies, opts.Fallback)
 	}
-	return &observedDNS{dns.NewTransportAdapter(dnsObservedType, tag, dependencies), ctx, opts.Server, opts.Fallback, opts.Rule, opts.RuleID}, nil
+	return &observedDNS{
+		TransportAdapter: dns.NewTransportAdapter(dnsObservedType, tag, dependencies),
+		ctx:              ctx, logger: logger, server: opts.Server, fallback: opts.Fallback,
+		rule: opts.Rule, ruleID: opts.RuleID, keepWireGuardBranch: opts.KeepWireGuardBranch,
+	}, nil
 }
 
 func (*observedDNS) Start(adapter.StartStage, *adapter.Scope) error { return nil }
@@ -76,6 +86,11 @@ func (d *observedDNS) primary(ctx context.Context) (adapter.DNSTransport, error)
 }
 
 func (d *observedDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Msg, error) {
+	var branch *wireGuardBranch
+	if d.keepWireGuardBranch {
+		branch = new(wireGuardBranch)
+		ctx = context.WithValue(ctx, wireGuardBranchKey{}, branch)
+	}
 	transport, err := d.primary(ctx)
 	if err != nil {
 		return nil, err
@@ -91,6 +106,10 @@ func (d *observedDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Ms
 	response, err := d.exchange(attempt, transport, message.Copy())
 	cancel()
 	if err == nil || ctx.Err() != nil || !dnsTransportFailure(err) {
+		return response, err
+	}
+	// A failure before the first dial carries no usable branch decision.
+	if branch != nil && !branch.hasSelection() {
 		return response, err
 	}
 	fallback, ok := service.FromContext[adapter.DNSTransportManager](d.ctx).Transport(d.fallback)
@@ -110,26 +129,38 @@ func (d *observedDNS) Exchange(ctx context.Context, message *mdns.Msg) (*mdns.Ms
 
 func (d *observedDNS) exchange(ctx context.Context, shared adapter.DNSTransport, message *mdns.Msg) (*mdns.Msg, error) {
 	trace := probeTraceFrom(ctx)
-	if trace == nil {
+	fresh := d.keepWireGuardBranch && d.fallback != ""
+	if trace == nil && !fresh {
 		return shared.Exchange(ctx, message)
 	}
-	options, ok := trace.servers[shared.Tag()]
+	byTag, _ := d.ctx.Value(dnsTransportOptionsKey{}).(map[string]option.DNSServerOptions)
+	logger := d.logger
+	if trace != nil {
+		byTag, logger = trace.servers, trace.logger
+	}
+	options, ok := byTag[shared.Tag()]
 	if !ok {
+		if fresh {
+			return nil, errors.New("cannot verify the DNS transport branch")
+		}
 		return shared.Exchange(ctx, message)
 	}
 	switch options.Type {
 	case "udp", "tcp", "tls", "https", "quic", "h3", wireGuardDNSType:
 	default:
+		if fresh {
+			return nil, errors.New("DNS transport does not support branch verification")
+		}
 		return shared.Exchange(ctx, message)
 	}
-	// A pooled upstream connection may predate this probe and have used a
-	// different node. Dial independently without resetting the live DNS pool.
+	// A pooled connection may have selected a different path. Keep both the
+	// probe and branch-checked fallback independent of the live DNS pool.
 	registry := service.FromContext[adapter.DNSTransportRegistry](d.ctx)
-	transport, err := registry.CreateDNSTransport(d.ctx, trace.logger, options.Tag, options.Type, options.Options)
+	transport, err := registry.CreateDNSTransport(d.ctx, logger, options.Tag, options.Type, options.Options)
 	if err != nil {
 		return nil, err
 	}
-	scope := adapter.NewScope(ctx, trace.logger)
+	scope := adapter.NewScope(ctx, logger)
 	defer scope.Close()
 	for _, stage := range adapter.ListStartStages {
 		if err := scope.Start(options.Tag, transport, stage); err != nil {
@@ -140,7 +171,7 @@ func (d *observedDNS) exchange(ctx context.Context, shared adapter.DNSTransport,
 }
 
 func (d *observedDNS) ExchangeAsync(ctx context.Context, message *mdns.Msg, callback func(*mdns.Msg, error)) {
-	if d.fallback != "" || probeTraceFrom(ctx) != nil {
+	if d.fallback != "" || d.keepWireGuardBranch || probeTraceFrom(ctx) != nil {
 		go func() {
 			response, err := d.Exchange(ctx, message)
 			callback(response, err)
@@ -166,15 +197,17 @@ func dnsTransportFailure(err error) bool {
 }
 
 type DNSProbeResult struct {
-	Server   string   `json:"server,omitempty"`
-	Outbound string   `json:"outbound,omitempty"`
-	Stage    string   `json:"stage,omitempty"`
-	Error    string   `json:"error,omitempty"`
-	IPs      []string `json:"ips,omitempty"`
-	Rule     int      `json:"rule,omitempty"`
-	RuleID   string   `json:"rule_id,omitempty"`
-	Address  string   `json:"address,omitempty"`
-	Detours  []string `json:"detours,omitempty"`
+	Server           string   `json:"server,omitempty"`
+	Outbound         string   `json:"outbound,omitempty"`
+	Stage            string   `json:"stage,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	IPs              []string `json:"ips,omitempty"`
+	Rule             int      `json:"rule,omitempty"`
+	RuleID           string   `json:"rule_id,omitempty"`
+	Address          string   `json:"address,omitempty"`
+	Detours          []string `json:"detours,omitempty"`
+	WireGuardAddress string   `json:"wireguard_address,omitempty"`
+	WireGuardPath    string   `json:"wireguard_path,omitempty"`
 }
 
 type dnsProbeKey struct{}
@@ -193,6 +226,13 @@ func probeTraceFrom(ctx context.Context) *dnsProbeTrace {
 func (t *dnsProbeTrace) setOutbound(outbound string) {
 	t.mu.Lock()
 	t.result.Outbound = outbound
+	t.mu.Unlock()
+}
+
+func (t *dnsProbeTrace) wireGuardDecision(address netip.Addr, path string) {
+	t.mu.Lock()
+	t.result.WireGuardAddress = address.String()
+	t.result.WireGuardPath = path
 	t.mu.Unlock()
 }
 

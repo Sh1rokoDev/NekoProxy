@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'cidr_routes.dart';
+
 enum OutboundMode { proxy, wireGuard, wireGuardProxy }
 
 enum StandaloneOutbound { singBox, wireGuard }
@@ -69,6 +71,52 @@ class WireGuardConfig {
   List<String> get allowedIps => [
     for (final peer in peers) ...(peer['allowed_ips'] as List<String>),
   ];
+
+  List<String> get usableAllowedIps {
+    final families = (options['address'] as List<String>)
+        .map((address) => address.contains(':'))
+        .toSet();
+    return allowedIps
+        .where((prefix) => families.contains(prefix.contains(':')))
+        .toList();
+  }
+
+  bool get coversAllRoutingNetworks =>
+      subtractRoutePrefixes(['0.0.0.0/0', '::/0'], usableAllowedIps).isEmpty;
+
+  bool get coversInterfaceFamilies {
+    final routes = (options['address'] as List<String>)
+        .map((address) => address.contains(':') ? '::/0' : '0.0.0.0/0')
+        .toSet();
+    return subtractRoutePrefixes(routes.toList(), usableAllowedIps).isEmpty;
+  }
+
+  List<String> validateRoutingNetworks(Iterable<String> entries) {
+    final covered = usableAllowedIps;
+    final normalized = <String>{
+      for (final entry in entries)
+        _prefix(entry.trim(), 'WireGuard 代理网段', network: true),
+    };
+    if (normalized.isEmpty) {
+      throw const FormatException('请填写至少一个 WireGuard 代理网段。');
+    }
+    for (final network in normalized) {
+      if (subtractRoutePrefixes([network], covered).isNotEmpty) {
+        throw FormatException(
+          '网段 $network 超出此 WireGuard 配置的 AllowedIPs 或接口地址族。',
+        );
+      }
+    }
+    return [
+      for (final network in normalized)
+        if (!normalized.any(
+          (other) =>
+              other != network &&
+              subtractRoutePrefixes([network], [other]).isEmpty,
+        ))
+          network,
+    ];
+  }
 
   bool get windowsProtection =>
       peers.length == 1 && allowedIps.any((cidr) => cidr.endsWith('/0'));
@@ -201,10 +249,13 @@ class WireGuardConfig {
   static List<String> _prefixes(String? value, String field) {
     final entries = value?.split(',').map((item) => item.trim()).toList() ?? [];
     if (entries.isEmpty) throw FormatException('缺少 $field');
-    return [for (final entry in entries) _prefix(entry, field)];
+    return [
+      for (final entry in entries)
+        _prefix(entry, field, network: field == 'AllowedIPs'),
+    ];
   }
 
-  static String _prefix(String entry, String field) {
+  static String _prefix(String entry, String field, {required bool network}) {
     final parts = entry.split('/');
     final ip = _ip(parts.first);
     if (ip == null || parts.length > 2) throw FormatException('$field 含无效地址');
@@ -212,13 +263,13 @@ class WireGuardConfig {
     final prefix = parts.length == 1
         ? bits
         : _number(parts.last, field, 0, bits);
-    if (field != 'AllowedIPs') return '${ip.address}/$prefix';
-    final network = ip.rawAddress;
-    for (var index = 0; index < network.length; index++) {
+    if (!network) return '${ip.address}/$prefix';
+    final bytes = ip.rawAddress;
+    for (var index = 0; index < bytes.length; index++) {
       final keep = (prefix - index * 8).clamp(0, 8);
-      network[index] &= (255 << (8 - keep)) & 255;
+      bytes[index] &= (255 << (8 - keep)) & 255;
     }
-    return '${InternetAddress.fromRawAddress(network).address}/$prefix';
+    return '${InternetAddress.fromRawAddress(bytes).address}/$prefix';
   }
 
   static int _number(String? value, String field, int min, int max) {

@@ -151,7 +151,7 @@ void main() {
       final originalSize = tester.getSize(dock);
       await controller.saveRoutingPreset(
         mode: OutboundMode.wireGuard,
-        split: false,
+        wireGuardNetworks: null,
         wireGuardId: 'a',
         selection: SelectionMode.manual,
         proxyNodeId: null,
@@ -397,9 +397,22 @@ void main() {
     expect(find.text('第二跳 · sing-box'), findsOneWidget);
     await _tap(tester, find.widgetWithText(InputDecorator, '第一跳 · WireGuard'));
     await _tap(tester, find.text('隧道 a').last);
+    await _tap(tester, find.widgetWithText(InputDecorator, 'WireGuard 代理网段'));
+    await _tap(tester, find.text('指定网段').last);
+    await _tap(tester, find.text('从 AllowedIPs 填入'));
+    expect(find.text('0.0.0.0/0'), findsOneWidget);
+    final networks = _field('IPv4 / IPv6 网段');
+    await tester.ensureVisible(networks);
+    await tester.enterText(networks, 'fd00::/64');
+    await _tap(tester, find.text('应用路径'));
+    expect(find.textContaining('超出此 WireGuard 配置'), findsOneWidget);
+    expect(controller.outboundMode, OutboundMode.proxy);
+    await tester.ensureVisible(networks);
+    await tester.enterText(networks, '192.0.2.5/24');
     await _tap(tester, find.text('应用路径'));
     expect(controller.outboundMode, OutboundMode.wireGuardProxy);
     expect(controller.snapshot.wireGuardProfileId, 'a');
+    expect(controller.snapshot.wireGuardNetworks, ['192.0.2.0/24']);
     await _tap(tester, find.text('节点'));
     expect(find.byTooltip('高级'), findsNothing);
     expect(find.text('自动'), findsNothing);

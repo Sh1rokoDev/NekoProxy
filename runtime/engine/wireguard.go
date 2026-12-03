@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"time"
 
 	mdns "github.com/miekg/dns"
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/outbound"
 	"github.com/sagernet/sing-box/common/dialer"
+	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/dns"
 	"github.com/sagernet/sing-box/dns/transport"
 	"github.com/sagernet/sing-box/include"
@@ -35,12 +37,14 @@ func registerWireGuard(ctx context.Context) context.Context {
 }
 
 type wireGuardRouteOptions struct {
-	Endpoint       string         `json:"endpoint"`
-	Physical       string         `json:"physical"`
-	Allowed        []netip.Prefix `json:"allowed_ips"`
-	Resolver       string         `json:"resolver"`
-	ProtectWindows bool           `json:"protect_windows,omitempty"`
-	BlockUncovered bool           `json:"block_uncovered,omitempty"`
+	Endpoint             string         `json:"endpoint"`
+	Physical             string         `json:"physical"`
+	Allowed              []netip.Prefix `json:"allowed_ips"`
+	Scope                []netip.Prefix `json:"scope,omitempty"`
+	FallbackOutsideScope bool           `json:"fallback_outside_scope,omitempty"`
+	Resolver             string         `json:"resolver"`
+	ProtectWindows       bool           `json:"protect_windows,omitempty"`
+	BlockUncovered       bool           `json:"block_uncovered,omitempty"`
 }
 
 type wireGuardRoute struct {
@@ -50,7 +54,8 @@ type wireGuardRoute struct {
 }
 
 func newWireGuardRoute(ctx context.Context, _ adapter.Router, _ log.ContextLogger, tag string, options wireGuardRouteOptions) (adapter.Outbound, error) {
-	if options.Endpoint == "" || options.Physical == "" || len(options.Allowed) == 0 {
+	if options.Endpoint == "" || options.Physical == "" || len(options.Allowed) == 0 ||
+		options.FallbackOutsideScope && (len(options.Scope) == 0 || options.BlockUncovered || options.ProtectWindows) {
 		return nil, errors.New("invalid WireGuard route options")
 	}
 	return &wireGuardRoute{outbound.NewAdapter(wireGuardRouteType, tag, []string{N.NetworkTCP, N.NetworkUDP}, []string{options.Endpoint, options.Physical}), ctx, options}, nil
@@ -71,35 +76,104 @@ func (r *wireGuardRoute) addresses(ctx context.Context, dest M.Socksaddr) ([]net
 		}
 		options.Transport = resolver
 	}
-	return service.FromContext[adapter.DNSRouter](r.ctx).Lookup(ctx, dest.Fqdn, options)
+	ctx = context.WithValue(ctx, dnsProbeKey{}, (*dnsProbeTrace)(nil))
+	return service.FromContext[adapter.DNSRouter](r.ctx).Lookup(withoutWireGuardBranch(ctx), dest.Fqdn, options)
 }
 
-func (r *wireGuardRoute) eligible(addresses []netip.Addr) ([]netip.Addr, error) {
+func (r *wireGuardRoute) selectPath(addresses []netip.Addr) ([]netip.Addr, bool, error) {
 	if len(addresses) == 0 {
-		return nil, errors.New("WireGuard destination has no addresses")
+		return nil, false, errors.New("WireGuard destination has no addresses")
 	}
-	if r.options.BlockUncovered || r.options.ProtectWindows {
-		var covered []netip.Addr
+	covered := r.covered(addresses[0])
+	if len(r.options.Scope) != 0 || r.options.BlockUncovered || r.options.ProtectWindows {
+		covered = !r.options.FallbackOutsideScope
 		for _, address := range addresses {
-			if r.covered(address) {
-				covered = append(covered, address)
+			if prefixContains(r.options.Scope, address) {
+				covered = true
+				break
 			}
 		}
-		if len(covered) == 0 {
-			return nil, errors.New("destination is outside WireGuard AllowedIPs")
-		}
-		return covered, nil
 	}
-	return addresses, nil
+	var candidates []netip.Addr
+	for _, address := range addresses {
+		if r.accepts(address, covered) {
+			candidates = append(candidates, address.Unmap())
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, covered, errors.New("destination is outside the WireGuard scope or AllowedIPs")
+	}
+	return candidates[:min(len(candidates), 4)], covered, nil
 }
 
-func (r *wireGuardRoute) covered(address netip.Addr) bool {
-	for _, prefix := range r.options.Allowed {
+func prefixContains(prefixes []netip.Prefix, address netip.Addr) bool {
+	for _, prefix := range prefixes {
 		if prefix.Contains(address.Unmap()) {
 			return true
 		}
 	}
 	return false
+}
+
+func (r *wireGuardRoute) covered(address netip.Addr) bool {
+	return prefixContains(r.options.Allowed, address)
+}
+
+func (r *wireGuardRoute) accepts(address netip.Addr, tunnel bool) bool {
+	if len(r.options.Scope) == 0 {
+		return r.covered(address) == tunnel
+	}
+	inScope := prefixContains(r.options.Scope, address)
+	if tunnel {
+		return inScope && r.covered(address)
+	}
+	return r.options.FallbackOutsideScope && !inScope
+}
+
+// DNS retries and alternate upstreams carry this decision for one exchange.
+type wireGuardBranchKey struct{}
+type wireGuardBranch struct {
+	mu       sync.Mutex
+	selected bool
+	tunnel   bool
+}
+
+func withoutWireGuardBranch(ctx context.Context) context.Context {
+	return context.WithValue(ctx, wireGuardBranchKey{}, (*wireGuardBranch)(nil))
+}
+
+func (b *wireGuardBranch) selectBranch(tunnel bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.selected {
+		return b.tunnel == tunnel
+	}
+	b.tunnel, b.selected = tunnel, true
+	return true
+}
+
+func (b *wireGuardBranch) hasSelection() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.selected
+}
+
+func (r *wireGuardRoute) prepareDial(ctx context.Context, addresses []netip.Addr) ([]netip.Addr, adapter.Outbound, bool, error) {
+	candidates, tunnel, err := r.selectPath(addresses)
+	if err != nil {
+		if trace := probeTraceFrom(ctx); trace != nil {
+			trace.stage("allowed_ips")
+			if len(addresses) != 0 {
+				trace.wireGuardDecision(addresses[0], "rejected")
+			}
+		}
+		return nil, nil, tunnel, err
+	}
+	if branch, _ := ctx.Value(wireGuardBranchKey{}).(*wireGuardBranch); branch != nil && len(r.options.Scope) != 0 && !branch.selectBranch(tunnel) {
+		return nil, nil, tunnel, errors.New("DNS retry would change the selected WireGuard path")
+	}
+	target, err := r.target(tunnel)
+	return candidates, target, tunnel, err
 }
 
 func (r *wireGuardRoute) target(covered bool) (adapter.Outbound, error) {
@@ -122,35 +196,49 @@ func (r *wireGuardRoute) DialContext(ctx context.Context, network string, dest M
 	if err != nil {
 		return nil, err
 	}
-	addresses, err = r.eligible(addresses)
-	if err != nil {
-		if trace := probeTraceFrom(ctx); trace != nil {
-			trace.stage("allowed_ips")
-		}
-		return nil, err
+	return r.dialAddresses(ctx, network, dest.Port, addresses)
+}
+
+// The core may pre-resolve a domain while matching IP rules. Keep all of
+// those candidates together so its serial retry cannot change branches.
+func (r *wireGuardRoute) DialParallelNetwork(ctx context.Context, network string, dest M.Socksaddr, addresses []netip.Addr, _ *C.NetworkStrategy, _ time.Duration) (net.Conn, error) {
+	if len(addresses) == 0 {
+		return r.DialContext(ctx, network, dest)
 	}
-	covered := r.covered(addresses[0])
-	target, err := r.target(covered)
+	return r.dialAddresses(ctx, network, dest.Port, addresses)
+}
+
+func (r *wireGuardRoute) dialAddresses(ctx context.Context, network string, port uint16, addresses []netip.Addr) (net.Conn, error) {
+	addresses, target, tunnel, err := r.prepareDial(ctx, addresses)
 	if err != nil {
 		return nil, err
 	}
 	for _, address := range addresses {
-		if r.covered(address) != covered {
-			continue
-		}
+		r.recordPath(ctx, address, target.Tag(), tunnel)
 		var conn net.Conn
-		conn, err = target.DialContext(ctx, network, M.SocksaddrFrom(address, dest.Port))
+		conn, err = target.DialContext(ctx, network, M.SocksaddrFrom(address, port))
 		if err == nil {
-			if trace := probeTraceFrom(ctx); trace != nil {
-				trace.recordDetour(r.Tag(), target.Tag())
-			}
 			return conn, nil
 		}
 		if ctx.Err() != nil {
 			break
 		}
 	}
+	if trace := probeTraceFrom(ctx); trace != nil && tunnel {
+		trace.stage("wireguard_connection")
+	}
 	return nil, err
+}
+
+func (r *wireGuardRoute) recordPath(ctx context.Context, address netip.Addr, target string, tunnel bool) {
+	if trace := probeTraceFrom(ctx); trace != nil {
+		path := "physical"
+		if tunnel {
+			path = "wireguard"
+		}
+		trace.wireGuardDecision(address, path)
+		trace.recordDetour(r.Tag(), target)
+	}
 }
 
 func (r *wireGuardRoute) ListenPacketWithDestination(ctx context.Context, dest M.Socksaddr) (net.PacketConn, netip.Addr, error) {
@@ -158,27 +246,33 @@ func (r *wireGuardRoute) ListenPacketWithDestination(ctx context.Context, dest M
 	if err != nil {
 		return nil, netip.Addr{}, err
 	}
-	addresses, err = r.eligible(addresses)
+	return r.listenAddresses(ctx, dest.Port, addresses)
+}
+
+func (r *wireGuardRoute) ListenSerialNetworkPacket(ctx context.Context, dest M.Socksaddr, addresses []netip.Addr, _ *C.NetworkStrategy) (net.PacketConn, netip.Addr, error) {
+	if len(addresses) == 0 {
+		return r.ListenPacketWithDestination(ctx, dest)
+	}
+	return r.listenAddresses(ctx, dest.Port, addresses)
+}
+
+func (r *wireGuardRoute) listenAddresses(ctx context.Context, port uint16, addresses []netip.Addr) (net.PacketConn, netip.Addr, error) {
+	addresses, target, tunnel, err := r.prepareDial(ctx, addresses)
 	if err != nil {
-		if trace := probeTraceFrom(ctx); trace != nil {
-			trace.stage("allowed_ips")
+		return nil, netip.Addr{}, err
+	}
+	for _, address := range addresses {
+		r.recordPath(ctx, address, target.Tag(), tunnel)
+		var conn net.PacketConn
+		conn, err = target.ListenPacket(ctx, M.SocksaddrFrom(address, port))
+		if err == nil {
+			return &wireGuardPacketConn{PacketConn: conn, route: r, covered: tunnel}, address, nil
 		}
-		return nil, netip.Addr{}, err
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	address := addresses[0]
-	covered := r.covered(address)
-	target, err := r.target(covered)
-	if err != nil {
-		return nil, netip.Addr{}, err
-	}
-	conn, err := target.ListenPacket(ctx, M.SocksaddrFrom(address, dest.Port))
-	if err != nil {
-		return nil, netip.Addr{}, err
-	}
-	if trace := probeTraceFrom(ctx); trace != nil {
-		trace.recordDetour(r.Tag(), target.Tag())
-	}
-	return &wireGuardPacketConn{PacketConn: conn, route: r, covered: covered}, address, nil
+	return nil, netip.Addr{}, err
 }
 
 // A UDP socket may be used with more than one destination. Do not let a
@@ -191,7 +285,7 @@ type wireGuardPacketConn struct {
 
 func (c *wireGuardPacketConn) WriteTo(p []byte, destination net.Addr) (int, error) {
 	target := M.SocksaddrFromNet(destination)
-	if !target.IsIP() || c.route.covered(target.Addr) != c.covered {
+	if !target.IsIP() || !c.route.accepts(target.Addr, c.covered) {
 		return 0, errors.New("UDP destination is outside the selected WireGuard route")
 	}
 	return c.PacketConn.WriteTo(p, destination)

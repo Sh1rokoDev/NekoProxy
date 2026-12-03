@@ -248,7 +248,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> saveRoutingPreset({
     required OutboundMode mode,
-    required bool split,
+    required List<String>? wireGuardNetworks,
     required String? wireGuardId,
     required SelectionMode selection,
     required String? proxyNodeId,
@@ -262,9 +262,15 @@ class AppController extends ChangeNotifier {
             (proxyNodeId != null && draft.nodeById(proxyNodeId) == null))) {
       throw const ConfigCompileException('请选择有效的 sing-box 节点。');
     }
+    final profile = draft.wireGuardProfiles
+        .where((item) => item.id == wireGuardId)
+        .firstOrNull;
+    final networks = mode == OutboundMode.proxy || wireGuardNetworks == null
+        ? wireGuardNetworks
+        : profile?.parse().validateRoutingNetworks(wireGuardNetworks);
     draft
       ..outboundMode = mode
-      ..wireGuardSplit = mode == OutboundMode.wireGuard && split
+      ..wireGuardNetworks = networks
       ..wireGuardProfileId = wireGuardId;
     draft.settings
       ..manualNodeId = proxyNodeId
@@ -285,7 +291,7 @@ class AppController extends ChangeNotifier {
         target
           ..rules = draft.rules
           ..outboundMode = draft.outboundMode
-          ..wireGuardSplit = draft.wireGuardSplit
+          ..wireGuardNetworks = draft.wireGuardNetworks
           ..wireGuardProfileId = draft.wireGuardProfileId;
         target.settings
           ..manualNodeId = draft.settings.manualNodeId
@@ -1410,6 +1416,8 @@ class AppController extends ChangeNotifier {
     return switch (tag) {
       ConfigCompiler.directTag || ConfigCompiler.physicalTag => '直连',
       ConfigCompiler.wireGuardTag ||
+      ConfigCompiler.wireGuardScopedTag ||
+      ConfigCompiler.wireGuardHopTag ||
       ConfigCompiler.wireGuardRouteTag => activeWireGuard?.name ?? 'WireGuard',
       _ => tag,
     };

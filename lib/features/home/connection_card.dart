@@ -74,12 +74,13 @@ class ConnectionCard extends StatelessWidget {
       label: direct
           ? '物理直连'
           : onlyWireGuard
-          ? (controller.snapshot.wireGuardSplit &&
-                    controller.settings.splitMode == SplitMode.rule
+          ? (controller.snapshot.wireGuardNetworks != null
                 ? 'WireGuard 部分网段'
                 : '仅 WireGuard')
           : chain
-          ? '链式代理 · ${controller.currentGroupLabel}'
+          ? (controller.snapshot.wireGuardNetworks != null
+                ? '链式代理 · WG 指定网段'
+                : '链式代理 · ${controller.currentGroupLabel}')
           : controller.currentGroupLabel,
     );
     return LayoutBuilder(

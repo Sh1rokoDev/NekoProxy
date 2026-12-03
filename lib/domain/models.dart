@@ -1022,7 +1022,7 @@ class AppSnapshot {
     this.wireGuardProfiles = const [],
     List<WireGuardGroup>? wireGuardGroups,
     this.nodeGroupOrder = const [],
-    this.wireGuardSplit = false,
+    this.wireGuardNetworks,
   }) : rules = rules ?? [],
        chainProxyEnabled =
            chainProxyEnabled ?? outboundMode == OutboundMode.wireGuardProxy,
@@ -1047,7 +1047,9 @@ class AppSnapshot {
   StandaloneOutbound standaloneOutbound;
   List<WireGuardGroup> wireGuardGroups;
   List<String> nodeGroupOrder;
-  bool wireGuardSplit;
+
+  /// Null selects all destinations. A list selects only its CIDRs.
+  List<String>? wireGuardNetworks;
 
   static String subscriptionGroupKey(String id) => 'subscription:$id';
   static String wireGuardGroupKey(String id) => 'wireguard:$id';
@@ -1090,7 +1092,7 @@ class AppSnapshot {
     return null;
   }
 
-  static const formatVersion = 3;
+  static const formatVersion = 4;
 
   List<ProxyNode> get allNodes => [
     for (final sub in subscriptions) ...sub.nodes,
@@ -1138,7 +1140,7 @@ class AppSnapshot {
     'customConfig': customConfig,
     'useCustomConfig': useCustomConfig,
     'outboundMode': outboundMode.name,
-    if (wireGuardSplit) 'wireGuardSplit': true,
+    'wireGuardNetworks': ?wireGuardNetworks,
     if (chainProxyEnabled && standaloneOutbound == StandaloneOutbound.wireGuard)
       'standaloneOutbound': standaloneOutbound.name,
     'wireGuardGroups': wireGuardGroups.map((group) => group.toJson()).toList(),
@@ -1151,6 +1153,7 @@ class AppSnapshot {
   factory AppSnapshot.fromJson(Map<String, dynamic> json) {
     final legacy = json['version'] == 2;
     if (legacy) return _migrateRouting(json);
+    if (json['version'] == 3) return _migrateWireGuardNetworks(json);
     if (json['version'] != formatVersion) {
       throw const FormatException('不支持的数据格式版本');
     }
@@ -1193,7 +1196,9 @@ class AppSnapshot {
         (mode) => mode.name == json['outboundMode'],
         orElse: () => OutboundMode.proxy,
       ),
-      wireGuardSplit: json['wireGuardSplit'] == true,
+      wireGuardNetworks: (json['wireGuardNetworks'] as List?)
+          ?.cast<String>()
+          .toList(),
       standaloneOutbound: StandaloneOutbound.values
           .where((mode) => mode.name == json['standaloneOutbound'])
           .firstOrNull,
@@ -1268,7 +1273,7 @@ class AppSnapshot {
     settings['dns'] = DnsSettings.fromJson(oldDns).toJson();
     return AppSnapshot.fromJson({
       ...json,
-      'version': formatVersion,
+      'version': 3,
       'settings': settings,
       'outboundMode':
           (chain
@@ -1280,6 +1285,39 @@ class AppSnapshot {
       'wireGuardSplit': split,
       'rules': rules.map((rule) => rule.toJson()).toList(),
       'useCustomConfig': false,
+    });
+  }
+
+  static AppSnapshot _migrateWireGuardNetworks(Map<String, dynamic> json) {
+    final settings = Map<String, dynamic>.from(json['settings'] as Map);
+    final partial =
+        json['outboundMode'] == 'wireGuard' && json['wireGuardSplit'] == true;
+    List<String>? networks;
+    if (partial) {
+      settings['autoConnect'] = false;
+      if (settings['splitMode'] != SplitMode.global.name) {
+        final selected = (json['wireGuardProfiles'] as List? ?? const [])
+            .whereType<Map>()
+            .where((profile) => profile['id'] == json['wireGuardProfileId'])
+            .firstOrNull;
+        if (selected != null) {
+          try {
+            networks = WireGuardProfile.fromJson(
+              Map<String, dynamic>.from(selected),
+            ).parse().usableAllowedIps;
+          } on FormatException {
+            // The profile stays editable. An empty range cannot be activated.
+            networks = const [];
+          }
+        }
+        networks ??= const [];
+      }
+    }
+    return AppSnapshot.fromJson({
+      ...json,
+      'version': formatVersion,
+      'settings': settings,
+      'wireGuardNetworks': networks,
     });
   }
 

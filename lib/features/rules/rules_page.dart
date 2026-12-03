@@ -95,11 +95,13 @@ class _RulesPageState extends State<RulesPage> {
                             : switch (controller.snapshot.outboundMode) {
                                 OutboundMode.proxy => '仅 sing-box',
                                 OutboundMode.wireGuard =>
-                                  controller.snapshot.wireGuardSplit
+                                  controller.snapshot.wireGuardNetworks != null
                                       ? 'WireGuard 部分网段'
                                       : '仅 WireGuard',
                                 OutboundMode.wireGuardProxy =>
-                                  'WireGuard → sing-box',
+                                  controller.snapshot.wireGuardNetworks != null
+                                      ? 'WireGuard 部分网段 → sing-box'
+                                      : 'WireGuard → sing-box',
                               },
                       ),
                       trailing: const Icon(Icons.chevron_right_rounded),
@@ -1050,6 +1052,7 @@ String _outboundLabel(String? tag) => switch (tag) {
   ConfigCompiler.autoTag => '自动选择',
   ConfigCompiler.wireGuardTag ||
   ConfigCompiler.wireGuardRouteTag => 'WireGuard',
+  ConfigCompiler.wireGuardScopedTag => 'WireGuard 部分网段',
   ConfigCompiler.unavailableTag => '代理路径未配置',
   null => '核心默认出站',
   _ => tag,

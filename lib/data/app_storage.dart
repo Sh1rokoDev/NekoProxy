@@ -79,10 +79,11 @@ String _join(String parent, String child) =>
     '$parent${Platform.pathSeparator}$child';
 
 class LoadResult {
-  const LoadResult(this.snapshot, {this.warning, this.migrated = false});
+  const LoadResult(this.snapshot, {this.warning, this.migratedFrom});
   final AppSnapshot snapshot;
   final String? warning;
-  final bool migrated;
+  final int? migratedFrom;
+  bool get migrated => migratedFrom != null;
 }
 
 Future<LoadResult> _loadSnapshot(List<int> clear) async {
@@ -100,12 +101,19 @@ LoadResult _decodeSnapshot(List<int> clear) {
     Map<String, dynamic>.from(snapshotJson),
   );
   final duplicates = snapshot.pruneDuplicateNodeIds();
-  final migrated = snapshotJson['version'] == 2;
+  final version = snapshotJson['version'];
+  final migrated = version == 2 || version == 3;
+  final warning = switch ((version, snapshotJson['wireGuardSplit'])) {
+    (3, true) when snapshot.wireGuardNetworks != null =>
+      '已升级 WG 网段。未命中的 DNS 查询现在使用代理路径 DNS（${snapshot.settings.dnsOrDefault.proxyServer}），请在路由页核对后重新连接。',
+    (3, true) => '已升级 WG 全局路径，继续要求流量经过 WireGuard。请在路由页核对后重新连接。',
+    _ => '路由已升级。已保留分组和节点，请核对规则和 DNS 路径后重新连接。',
+  };
   return LoadResult(
     snapshot,
-    migrated: migrated,
+    migratedFrom: migrated ? version as int : null,
     warning: migrated
-        ? '路由已升级。已保留分组和节点，请核对规则和 DNS 路径后重新连接。'
+        ? warning
         : duplicates > 0
         ? '检测到 $duplicates 个重复节点，已自动清理。'
         : null,
@@ -174,7 +182,7 @@ class AppStorage {
       _canBackupState = true;
       if (loaded.migrated) {
         try {
-          final original = File('${file.path}.routing-v2');
+          final original = File('${file.path}.routing-v${loaded.migratedFrom}');
           if (!await original.exists()) await file.copy(original.path);
           await save(loaded.snapshot);
         } on Exception {

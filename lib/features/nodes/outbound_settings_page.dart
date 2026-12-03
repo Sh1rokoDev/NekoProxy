@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/header_fade.dart';
@@ -5,8 +7,6 @@ import '../../app/widgets.dart';
 import '../../domain/config_compiler.dart';
 import '../../domain/models.dart';
 import '../../state/app_controller.dart';
-
-enum _Preset { proxy, wireGuard, chain, split }
 
 class OutboundSettingsPage extends StatefulWidget {
   const OutboundSettingsPage({super.key, required this.controller});
@@ -18,7 +18,9 @@ class OutboundSettingsPage extends StatefulWidget {
 }
 
 class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
-  late _Preset _preset;
+  late OutboundMode _preset;
+  late final TextEditingController _networks;
+  late bool _scoped;
   String? _wireGuard;
   String? _proxy;
   String? _error;
@@ -29,31 +31,62 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
   void initState() {
     super.initState();
     final snapshot = widget.controller.snapshot;
-    _preset = switch (snapshot.outboundMode) {
-      OutboundMode.proxy => _Preset.proxy,
-      OutboundMode.wireGuard =>
-        snapshot.wireGuardSplit ? _Preset.split : _Preset.wireGuard,
-      OutboundMode.wireGuardProxy => _Preset.chain,
-    };
+    _preset = snapshot.outboundMode;
+    _scoped = snapshot.wireGuardNetworks != null;
+    _networks = TextEditingController(
+      text: snapshot.wireGuardNetworks?.join('\n'),
+    );
     _wireGuard = snapshot.wireGuardProfileId;
     _proxy = snapshot.settings.manualNodeId;
     _auto = snapshot.settings.selectionMode == SelectionMode.auto;
   }
 
-  Future<void> _apply() async {
+  @override
+  void dispose() {
+    _networks.dispose();
+    super.dispose();
+  }
+
+  void _chooseProfile(String? id) {
+    _wireGuard = id;
+    _error = null;
+    if (_scoped || _networks.text.isNotEmpty || id == null) return;
+    final profile = widget.controller.snapshot.wireGuardProfile;
+    if (profile?.id == id) return;
+    try {
+      final selected = widget.controller.snapshot.wireGuardProfiles
+          .singleWhere((item) => item.id == id)
+          .parse();
+      if (!selected.coversInterfaceFamilies) {
+        _scoped = true;
+        _networks.text = selected.usableAllowedIps.join('\n');
+      }
+    } on FormatException catch (error) {
+      _error = error.message;
+    }
+  }
+
+  Future<void> _apply({required bool protectionChange}) async {
     if (_saving) return;
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
+      if (protectionChange &&
+          !await confirmDialog(
+            context,
+            title: '允许网段外流量走物理网络？',
+            message:
+                '启用指定网段后，此预设将停用 Windows WireGuard 断网保护。网段内的连接仍要求通过 WireGuard。',
+            confirmLabel: '应用指定网段',
+          )) {
+        return;
+      }
+      if (!mounted) return;
       await widget.controller.saveRoutingPreset(
-        mode: switch (_preset) {
-          _Preset.proxy => OutboundMode.proxy,
-          _Preset.wireGuard || _Preset.split => OutboundMode.wireGuard,
-          _Preset.chain => OutboundMode.wireGuardProxy,
-        },
-        split: _preset == _Preset.split,
+        mode: _preset,
+        wireGuardNetworks: _scoped ? splitRuleValues(_networks.text) : null,
         wireGuardId: _wireGuard,
         selection: _auto ? SelectionMode.auto : SelectionMode.manual,
         proxyNodeId: _proxy,
@@ -75,8 +108,8 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
   Widget _buildPreset(BuildContext context) {
     final controller = widget.controller;
     final snapshot = controller.snapshot;
-    final hasWg = _preset != _Preset.proxy;
-    final hasProxy = _preset == _Preset.proxy || _preset == _Preset.chain;
+    final hasWg = _preset != OutboundMode.proxy;
+    final hasProxy = _preset != OutboundMode.wireGuard;
     final nodes = ConfigCompiler.ruleTargetNodes(snapshot).toList();
     final profiles = snapshot.wireGuardProfiles;
     final wireGuard = profiles.any((item) => item.id == _wireGuard)
@@ -86,6 +119,36 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
         ? _proxy
         : nodes.firstOrNull?.id;
     final editable = !_saving && !snapshot.useCustomConfig && !controller.busy;
+    final dns = snapshot.settings.dnsOrDefault;
+    final mode = snapshot.settings.splitMode;
+    final domesticPath = !hasWg
+        ? '物理直连'
+        : _scoped
+        ? '网段内 WG，网段外物理直连'
+        : 'WireGuard';
+    final proxyPath = switch (_preset) {
+      OutboundMode.proxy => 'sing-box',
+      OutboundMode.wireGuard => domesticPath,
+      OutboundMode.wireGuardProxy =>
+        _scoped ? '第二跳网段内经 WG，网段外经物理网络' : 'WireGuard → sing-box',
+    };
+    WireGuardConfig? selectedProfile;
+    if (hasWg && wireGuard != null) {
+      try {
+        selectedProfile = profiles
+            .singleWhere((item) => item.id == wireGuard)
+            .parse();
+      } on FormatException {
+        // The profile remains selectable so the validation message can be shown on apply.
+      }
+    }
+    final allowedIps = selectedProfile?.usableAllowedIps;
+    final protectionConflict =
+        Platform.isWindows &&
+        snapshot.settings.tunEnabled &&
+        _preset == OutboundMode.wireGuard &&
+        _scoped &&
+        (selectedProfile?.windowsProtection ?? false);
     return HeaderScaffold(
       title: const Text('路径预设'),
       body: (inset) => ListView(
@@ -99,25 +162,21 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 spacing: 12,
                 children: [
-                  DropdownButtonFormField<_Preset>(
+                  DropdownButtonFormField<OutboundMode>(
                     initialValue: _preset,
                     decoration: const InputDecoration(labelText: '路径预设'),
                     items: const [
                       DropdownMenuItem(
-                        value: _Preset.proxy,
+                        value: OutboundMode.proxy,
                         child: Text('仅 sing-box'),
                       ),
                       DropdownMenuItem(
-                        value: _Preset.wireGuard,
+                        value: OutboundMode.wireGuard,
                         child: Text('仅 WireGuard'),
                       ),
                       DropdownMenuItem(
-                        value: _Preset.chain,
+                        value: OutboundMode.wireGuardProxy,
                         child: Text('WireGuard → sing-box'),
-                      ),
-                      DropdownMenuItem(
-                        value: _Preset.split,
-                        child: Text('WireGuard 部分网段'),
                       ),
                     ],
                     onChanged: editable
@@ -144,9 +203,55 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
                           ),
                       ],
                       onChanged: editable
-                          ? (value) => setState(() => _wireGuard = value)
+                          ? (value) => setState(() => _chooseProfile(value))
                           : null,
                     ),
+                  if (hasWg) ...[
+                    DropdownButtonFormField<bool>(
+                      key: ValueKey(_scoped),
+                      initialValue: _scoped,
+                      decoration: const InputDecoration(
+                        labelText: 'WireGuard 代理网段',
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: false, child: Text('全部')),
+                        DropdownMenuItem(value: true, child: Text('指定网段')),
+                      ],
+                      onChanged: editable
+                          ? (value) =>
+                                setState(() => _scoped = value ?? _scoped)
+                          : null,
+                    ),
+                    if (_scoped) ...[
+                      TextField(
+                        controller: _networks,
+                        enabled: editable,
+                        minLines: 2,
+                        maxLines: 6,
+                        decoration: const InputDecoration(
+                          labelText: 'IPv4 / IPv6 网段',
+                          hintText: '10.20.0.0/16，支持每行一个网段',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: !editable || allowedIps == null
+                            ? null
+                            : () {
+                                _networks.text = allowedIps.join('\n');
+                              },
+                        child: const Text('从 AllowedIPs 填入'),
+                      ),
+                      Text(
+                        hasProxy
+                            ? '单跳检查目标 IP，双跳检查 sing-box 服务端 IP。缺少可用的隧道引导时，启动解析使用物理网络。'
+                            : '连接与 DNS 分别检查实际拨号 IP。缺少可用的隧道引导时，启动解析使用物理网络。',
+                      ),
+                      if (protectionConflict)
+                        const Text('网段外需要物理出口，此预设将停用 Windows WireGuard 断网保护。'),
+                    ] else if (selectedProfile?.coversAllRoutingNetworks ==
+                        false)
+                      const Text('此配置的 AllowedIPs 或接口地址族覆盖有限，超出范围的 WG 连接将失败。'),
+                  ],
                   if (hasProxy) ...[
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
@@ -178,18 +283,15 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
                             : null,
                       ),
                   ],
-                  Text(switch (_preset) {
-                    _Preset.proxy => '国内路径 · 物理直连 / 代理路径 · sing-box',
-                    _Preset.wireGuard => '国内路径及代理路径 · WireGuard',
-                    _Preset.chain =>
-                      '国内路径 · WireGuard / 代理路径 · WireGuard → sing-box',
-                    _Preset.split => '指定网段 · WireGuard / 其余流量 · 物理直连',
-                  }),
-                  if (snapshot.settings.splitMode == SplitMode.direct)
-                    const Text('当前为直连模式，预设将在切回规则或全局时生效。'),
-                  if (_preset == _Preset.split &&
-                      snapshot.settings.splitMode == SplitMode.global)
-                    const Text('部分网段仅在规则模式生效。全局模式使用 WireGuard。'),
+                  if (mode == SplitMode.direct)
+                    Text(
+                      '当前直连 · 物理网络\nDNS · ${dns.directServer}\n切换到规则或全局时启用此预设。',
+                    )
+                  else ...[
+                    if (mode == SplitMode.rule)
+                      Text('国内路径 · $domesticPath\nDNS · ${dns.directServer}'),
+                    Text('代理路径 · $proxyPath\nDNS · ${dns.proxyServer}'),
+                  ],
                   if (_error case final message?)
                     Text(
                       message,
@@ -203,7 +305,12 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
                         editable &&
                             (!hasWg || wireGuard != null) &&
                             (!hasProxy || nodes.isNotEmpty)
-                        ? _apply
+                        ? () => _apply(
+                            protectionChange:
+                                protectionConflict &&
+                                (snapshot.wireGuardNetworks == null ||
+                                    snapshot.outboundMode != _preset),
+                          )
                         : null,
                     child: const Text('应用路径'),
                   ),

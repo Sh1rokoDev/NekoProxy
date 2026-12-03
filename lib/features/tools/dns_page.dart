@@ -142,9 +142,8 @@ class _DnsPageState extends State<DnsPage> {
                           Wrap(
                             spacing: 8,
                             children: [
-                              if (!controller.snapshot.wireGuardSplit ||
-                                  controller.settings.splitMode ==
-                                      SplitMode.global)
+                              if (controller.settings.splitMode ==
+                                  SplitMode.rule)
                                 TextButton(
                                   onPressed: editable
                                       ? () => setState(() {
@@ -155,10 +154,7 @@ class _DnsPageState extends State<DnsPage> {
                                   child: const Text('国内路径使用 WG 配置中的 DNS'),
                                 ),
                               if (controller.outboundMode ==
-                                      OutboundMode.wireGuard &&
-                                  (!controller.snapshot.wireGuardSplit ||
-                                      controller.settings.splitMode ==
-                                          SplitMode.global))
+                                  OutboundMode.wireGuard)
                                 TextButton(
                                   onPressed: editable
                                       ? () => setState(() {
@@ -436,6 +432,17 @@ class _DnsPageState extends State<DnsPage> {
               ('服务器', _probeServerLabel(server, rule)),
             if (result.upstreamAddress case final address?)
               ('上游连接 IP', address),
+            if (result.wireGuardAddress case final address?) ...[
+              ('网段判定 IP', address),
+              (
+                '网段判定',
+                switch (result.wireGuardPath) {
+                  'wireguard' => '经 WireGuard 拨号',
+                  'physical' => '网段外，经物理网络拨号',
+                  _ => '超出 WireGuard 代理网段或 AllowedIPs',
+                },
+              ),
+            ],
             if (rule != null) ('命中规则', rule.name),
             if (result.addresses.isNotEmpty)
               ('解析地址', result.addresses.join('\n')),
@@ -596,6 +603,7 @@ String _message(Exception error) =>
 String _probeMessage(String? stage, String error) => switch (stage) {
   'bootstrap' => '引导解析失败\n$error',
   'allowed_ips' => 'WireGuard 无法承载实际拨号地址，请检查 AllowedIPs 和地址族\n$error',
+  'wireguard_connection' => '已选择 WireGuard 路径，拨号失败\n$error',
   'route' => '上游连接被流量规则阻断\n$error',
   'connection' => '当前出站连接失败\n$error',
   _ => error,

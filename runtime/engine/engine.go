@@ -144,6 +144,13 @@ func (e *Engine) StartWithPlatform(configData []byte, platform adapter.PlatformI
 		return err
 	}
 	serverByTag := parseServerTags(configData)
+	dnsByTag := make(map[string]option.DNSServerOptions)
+	if options.DNS != nil {
+		for _, server := range options.DNS.Servers {
+			dnsByTag[server.Tag] = server
+		}
+	}
+	ctx = context.WithValue(ctx, dnsTransportOptionsKey{}, dnsByTag)
 
 	instance, err := box.New(box.Options{
 		Options: options,
@@ -188,12 +195,7 @@ func (e *Engine) StartWithPlatform(configData []byte, platform adapter.PlatformI
 	e.lastError = ""
 	e.inboundPort = findMixedPort(options.Inbounds)
 	e.serverByTag = serverByTag
-	e.dnsByTag = make(map[string]option.DNSServerOptions)
-	if options.DNS != nil {
-		for _, server := range options.DNS.Servers {
-			e.dnsByTag[server.Tag] = server
-		}
-	}
+	e.dnsByTag = dnsByTag
 	e.ctx = ctx
 	return nil
 }

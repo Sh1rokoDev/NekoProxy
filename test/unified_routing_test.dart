@@ -145,26 +145,123 @@ void main() {
     }
   }
 
-  test(
-    'limited WireGuard applies network rules and uses a physical fallback',
-    () {
-      final snapshot = _fixture(
-        OutboundMode.wireGuard,
-        SplitMode.rule,
-        allowed: '10.67.0.0/24',
-      )..wireGuardSplit = true;
-      final config = _compile(snapshot);
-      expect(config.json['route']['final'], 'direct');
-      expect(
-        config.json['route']['rules'],
-        contains(containsPair('ip_cidr', ['10.67.0.0/24'])),
+  for (final topology in [
+    OutboundMode.wireGuard,
+    OutboundMode.wireGuardProxy,
+  ]) {
+    for (final mode in SplitMode.values) {
+      test(
+        'specific networks drive connection and DNS scopes in $topology / $mode',
+        () {
+          final snapshot = _fixture(topology, mode, allowed: '10.67.0.0/24')
+            ..wireGuardNetworks = ['10.67.0.33/25'];
+          snapshot.allNodes.single.outbound['server'] = 'second-hop.test';
+          final config = _compile(snapshot);
+          final route = config.json['route'] as Map;
+          final dns = config.json['dns'] as Map;
+          final outbounds = config.json['outbounds'] as List;
+          final chain = topology == OutboundMode.wireGuardProxy;
+          final active = mode != SplitMode.direct;
+          final fallback = !active
+              ? 'direct'
+              : chain
+              ? 'proxy'
+              : 'wireguard-scoped';
+          expect(route['final'], fallback);
+          expect(
+            ConfigCompiler.previewRouting(
+              snapshot,
+              target: CompileTarget.windows,
+            ).finalOutbound,
+            fallback,
+          );
+          expect(_resolverOutbound(config, dns['final'] as String), fallback);
+          if (!active) {
+            expect(config.json['endpoints'], isNull);
+            return;
+          }
+          final scoped = _byTag(outbounds, 'wireguard-scoped');
+          expect(scoped['scope'], ['10.67.0.0/25']);
+          expect(scoped['allowed_ips'], ['10.67.0.0/24']);
+          expect(scoped['fallback_outside_scope'], isTrue);
+          final strict = _byTag(outbounds, 'wireguard-path');
+          expect(strict['scope'], scoped['scope']);
+          expect(strict['block_uncovered'], isTrue);
+          expect(
+            route['rules'],
+            isNot(contains(containsPair('ip_cidr', ['10.67.0.0/24']))),
+          );
+          if (mode == SplitMode.rule) {
+            final rule = (dns['rules'] as List).single as Map;
+            expect(
+              _resolverOutbound(config, rule['server'] as String),
+              'wireguard-scoped',
+            );
+          }
+          if (chain) {
+            final node = _byTag(outbounds, 'node-hop');
+            expect(node['detour'], 'wireguard-first-hop');
+            expect(node['domain_resolver'], isNull);
+            expect(
+              _byTag(outbounds, 'wireguard-first-hop')['resolver'],
+              'dns-wg-bootstrap',
+            );
+          }
+        },
       );
+    }
+  }
+
+  test('custom networks must be covered by peers with the corresponding interface family', () {
+    final snapshot = _fixture(
+      OutboundMode.wireGuardProxy,
+      SplitMode.rule,
+      allowed: '10.67.0.0/24',
+    );
+    for (final networks in <List<String>>[
+      [],
+      ['bad-domain.test'],
+      ['10.67.0.0/23'],
+      ['::/0'],
+    ]) {
+      snapshot.wireGuardNetworks = networks;
+      expect(() => _compile(snapshot), throwsA(isA<ConfigCompileException>()));
+    }
+    expect(
+      snapshot.wireGuardProfile!.parse().validateRoutingNetworks([
+        '10.67.0.0/25',
+        '10.67.0.100/32',
+        '10.67.0.0/25',
+      ]),
+      ['10.67.0.0/25'],
+    );
+  });
+
+  test('migration preserves the old strict global path and copies partial rules-mode networks', () {
+    for (final mode in [SplitMode.rule, SplitMode.global, SplitMode.direct]) {
+      final old =
+          _fixture(
+              OutboundMode.wireGuard,
+              mode,
+              allowed: '10.67.0.0/24',
+            ).toJson()
+            ..['version'] = 3
+            ..['wireGuardSplit'] = true;
+      old['settings']['autoConnect'] = true;
+      final migrated = AppSnapshot.fromJson(old);
       expect(
-        _resolverOutbound(config, config.json['dns']['final'] as String),
-        'direct',
+        migrated.wireGuardNetworks,
+        mode == SplitMode.global ? isNull : ['10.67.0.0/24'],
       );
-    },
-  );
+      expect(migrated.settings.autoConnect, isFalse);
+      expect(migrated.allNodes.single.id, 'hop');
+      expect(migrated.toJson(), isNot(contains('wireGuardSplit')));
+      expect(
+        AppSnapshot.fromJson(migrated.toJson()).toJson(),
+        migrated.toJson(),
+      );
+    }
+  });
 
   test('DNS-only and mixed rules remain in independent projections of the same order', () {
     final snapshot = _fixture(OutboundMode.proxy, SplitMode.rule);
@@ -208,6 +305,26 @@ void main() {
   });
 
   test(
+    'a configured private WireGuard resolver must be covered by its scope',
+    () {
+      final snapshot = _fixture(OutboundMode.wireGuardProxy, SplitMode.rule)
+        ..wireGuardNetworks = ['10.67.0.0/28'];
+      expect(
+        () => _compile(snapshot),
+        throwsA(
+          isA<ConfigCompileException>().having(
+            (error) => error.message,
+            'reason',
+            contains('WireGuard 私网 DNS 10.67.0.53'),
+          ),
+        ),
+      );
+      snapshot.wireGuardNetworks = ['10.67.0.0/24'];
+      expect(() => _compile(snapshot), returnsNormally);
+    },
+  );
+
+  test(
     'version two migration preserves nodes and converts saved DNS rules once',
     () {
       final legacy =
@@ -241,20 +358,31 @@ void main() {
       for (final target in CompileTarget.values) {
         for (final topology in OutboundMode.values) {
           for (final split in SplitMode.values) {
-            final snapshot = _fixture(topology, split);
-            await file.writeAsString(
-              _compile(snapshot, target: target).encoded,
-            );
-            final result = await Process.run(worker, [
-              '-check',
-              '-config',
-              file.path,
-            ]);
-            expect(
-              result.exitCode,
-              0,
-              reason: '$target / $topology / $split: ${result.stderr}',
-            );
+            final scopes = <List<String>?>[
+              null,
+              if (topology != OutboundMode.proxy) ['10.67.0.0/24'],
+            ];
+            for (final scope in scopes) {
+              final snapshot = _fixture(topology, split)
+                ..wireGuardNetworks = scope;
+              if (scope != null) {
+                snapshot.allNodes.single.outbound['server'] = 'second-hop.test';
+              }
+              await file.writeAsString(
+                _compile(snapshot, target: target).encoded,
+              );
+              final result = await Process.run(worker, [
+                '-check',
+                '-config',
+                file.path,
+              ]);
+              expect(
+                result.exitCode,
+                0,
+                reason:
+                    '$target / $topology / $split / $scope: ${result.stderr}',
+              );
+            }
           }
         }
       }

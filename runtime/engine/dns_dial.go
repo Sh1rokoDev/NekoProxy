@@ -96,11 +96,11 @@ func (d *dnsDialOutbound) DialContext(ctx context.Context, network string, dest 
 	}
 	options := adapter.DNSQueryOptions{Transport: transport, Strategy: strategy}
 	trace := probeTraceFrom(ctx)
-	lookupCtx := ctx
+	lookupCtx := withoutWireGuardBranch(ctx)
 	if trace != nil {
 		options.DisableCache = true
 		options.DisableOptimisticCache = true
-		lookupCtx = context.WithValue(ctx, dnsProbeKey{}, (*dnsProbeTrace)(nil))
+		lookupCtx = context.WithValue(lookupCtx, dnsProbeKey{}, (*dnsProbeTrace)(nil))
 	}
 	addresses, err := service.FromContext[adapter.DNSRouter](d.ctx).Lookup(lookupCtx, dest.Fqdn, options)
 	if err != nil {
@@ -115,6 +115,14 @@ func (d *dnsDialOutbound) DialContext(ctx context.Context, network string, dest 
 	if d.opts.Route {
 		// Legacy custom configurations make one policy decision per upstream.
 		return d.dial(ctx, network, dest.Port, addresses[0], dest.Fqdn)
+	}
+	if next, ok := service.FromContext[adapter.OutboundManager](d.ctx).Outbound(d.opts.Outbound); ok {
+		if route, ok := next.(*wireGuardRoute); ok {
+			if trace != nil {
+				trace.setOutbound(route.Tag())
+			}
+			return route.dialAddresses(ctx, network, dest.Port, addresses)
+		}
 	}
 	for _, address := range addresses[:min(len(addresses), 4)] {
 		var conn net.Conn

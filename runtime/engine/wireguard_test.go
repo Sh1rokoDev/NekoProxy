@@ -33,6 +33,7 @@ import (
 	"github.com/sagernet/sing-tun"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/service"
 )
 
 func TestWireGuardRouteThroughRealPeer(t *testing.T) {
@@ -137,16 +138,28 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	client := start(fmt.Sprintf(`{"log":{"disabled":true},
 	  "dns":{"strategy":"ipv4_only","final":"dns",
 	    "servers":[{"type":"neko-wireguard-dns","tag":"dns","servers":["10.67.0.3"],"detour":"direct"},
+	      {"type":"hosts","tag":"bootstrap","predefined":{"mixed-node.test":["127.0.0.1","10.67.0.1","fd67::1"]}},
 	      {"type":"udp","tag":"routed-dns","server":"10.67.0.3","detour":"dns-dial"},
 	      {"type":"neko-dns-observed","tag":"dns-rule-1","server":"routed-dns","rule":1},
 	      {"type":"https","tag":"over-proxy","server":"example.com","detour":"fixed-dns-dial","tls":{"enabled":true,"server_name":"example.com","certificate":[%q]}},
-	      {"type":"neko-dns-observed","tag":"dns-rule-2","server":"over-proxy","rule":2}],
+	      {"type":"https","tag":"scoped-https","server":"example.com","detour":"scoped-dns-dial","tls":{"enabled":true,"server_name":"example.com","certificate":[%q]}},
+	      {"type":"https","tag":"outside-https","server":"example.com","detour":"outside-dns-dial","tls":{"enabled":true,"server_name":"example.com","certificate":[%q]}},
+	      {"type":"neko-dns-observed","tag":"dns-rule-2","server":"over-proxy","rule":2},
+	      {"type":"neko-dns-observed","tag":"dns-rule-3","server":"scoped-https","fallback":"outside-https","rule":3,"keep_wireguard_branch":true},
+	      {"type":"neko-dns-observed","tag":"dns-rule-4","server":"outside-https","rule":4,"keep_wireguard_branch":true}],
 	    "rules":[{"domain":["wireguard.test"],"server":"dns-rule-1","action":"route"},
-	      {"domain":["international.test"],"server":"dns-rule-2","action":"route"}]},
+	      {"domain":["international.test"],"server":"dns-rule-2","action":"route"},
+	      {"domain":["scoped.test"],"server":"dns-rule-3","action":"route"},
+	      {"domain":["outside.test"],"server":"dns-rule-4","action":"route"}]},
 	  "outbounds":[{"type":"direct","tag":"physical"},{"type":"neko-wireguard-route","tag":"direct","endpoint":"wg","physical":"physical","allowed_ips":["10.67.0.0/24","fd67::/64"],"resolver":"dns"},
 	    {"type":"neko-dns-dial","tag":"dns-dial","route":true},
 	    {"type":"neko-dns-dial","tag":"fixed-dns-dial","outbound":"strict-proxy","address":"192.0.2.44"},
+	    {"type":"neko-dns-dial","tag":"scoped-dns-dial","outbound":"scoped-proxy","address":"192.0.2.44"},
+	    {"type":"neko-dns-dial","tag":"outside-dns-dial","outbound":"outside-proxy","address":"192.0.2.44"},
 	    {"type":"neko-wireguard-route","tag":"strict-wg","endpoint":"wg","physical":"physical","allowed_ips":["10.67.0.0/24","fd67::/64"],"block_uncovered":true},
+	    {"type":"neko-wireguard-route","tag":"scoped-wg","endpoint":"wg","physical":"physical","allowed_ips":["10.67.0.0/24","fd67::/64"],"scope":["10.67.0.0/24"],"fallback_outside_scope":true,"resolver":"bootstrap"},
+	    {"type":"http","tag":"scoped-proxy","server":"mixed-node.test","server_port":%d,"detour":"scoped-wg"},
+	    {"type":"http","tag":"outside-proxy","server":"127.0.0.1","server_port":%d,"detour":"scoped-wg"},
 	    {"type":"http","tag":"strict-proxy","server":"10.67.0.1","server_port":%d,"detour":"strict-wg"},
 	    {"type":"http","tag":"proxy","server":"10.67.0.1","server_port":%d,"detour":"direct"},
 	    {"type":"http","tag":"proxy-unmatched","server":"127.0.0.1","server_port":%d,"detour":"direct"}],
@@ -156,7 +169,7 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	    {"inbound":["wg"],"action":"reject"},
 	    {"inbound":["tun-in"],"port":53,"action":"hijack-dns"},
 	    {"inbound":["tun-in"],"ip_cidr":["10.67.0.0/24","fd67::/64"],"action":"route","outbound":"wg"}]}}`,
-		string(certificate), servicePort, servicePort, servicePort, clientKey, port, serverPublic))
+		string(certificate), string(certificate), string(certificate), servicePort, servicePort, servicePort, servicePort, servicePort, clientKey, port, serverPublic))
 	get := func(tag, destination, want string) {
 		t.Helper()
 		outbound, ok := client.instance.Outbound().Outbound(tag)
@@ -181,11 +194,36 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	get("direct", "10.67.0.1:"+serverPort, "via peer")
 	get("direct", "wireguard.test:"+serverPort, "via peer")
 	get("proxy", "192.0.2.1:80", "via proxy")
+	get("scoped-proxy", "192.0.2.1:80", "via proxy")
+	get("outside-proxy", "192.0.2.1:80", "via proxy")
 	if result := client.ProbeDNS(context.Background(), "wireguard.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "10.67.0.1" || result.Rule != 1 || result.Outbound != "wg" {
 		t.Fatalf("routed DNS did not use the WireGuard peer: %+v", result)
 	}
 	if result := client.ProbeDNS(context.Background(), "international.test", ""); result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "198.51.100.24" || result.Rule != 2 || result.Outbound != "strict-proxy" {
 		t.Fatalf("DNS did not use the pinned HTTPS resolver through both hops: %+v", result)
+	}
+	for _, entry := range []struct{ host, path, ip string }{
+		{"scoped.test", "wireguard", "10.67.0.1"},
+		{"outside.test", "physical", "127.0.0.1"},
+	} {
+		result := client.ProbeDNS(context.Background(), entry.host, "")
+		if result.Error != "" || len(result.IPs) != 1 || result.IPs[0] != "198.51.100.24" ||
+			result.WireGuardAddress != entry.ip || result.WireGuardPath != entry.path || result.Address != "192.0.2.44" {
+			t.Fatalf("%s used the wrong first hop: %+v", entry.host, result)
+		}
+	}
+	dnsRouter := service.FromContext[adapter.DNSRouter](client.ctx)
+	lookup := func(host string) ([]netip.Addr, error) {
+		t.Helper()
+		return dnsRouter.Lookup(context.Background(), host, adapter.DNSQueryOptions{
+			DisableCache: true, DisableOptimisticCache: true, Timeout: 1200 * time.Millisecond,
+		})
+	}
+	// Warm the physical transport so a cross-branch fallback could reuse it.
+	for _, host := range []string{"outside.test", "scoped.test"} {
+		if ips, err := lookup(host); err != nil || len(ips) != 1 || ips[0].String() != "198.51.100.24" {
+			t.Fatalf("ordinary DNS lookup %s: %v, %v", host, ips, err)
+		}
 	}
 	strict, _ := client.instance.Outbound().Outbound("strict-wg")
 	if conn, err := strict.DialContext(context.Background(), "tcp", M.ParseSocksaddr(httpServer.Listener.Addr().String())); err == nil {
@@ -224,6 +262,37 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	if result := client.ProbeDNS(proxyDNSCtx, "international.test", ""); result.Error == "" {
 		t.Fatalf("strict DNS answered without the WireGuard peer: %+v", result)
 	}
+	partialCtx, stopPartial := context.WithTimeout(context.Background(), 900*time.Millisecond)
+	defer stopPartial()
+	if result := client.ProbeDNS(partialCtx, "scoped.test", ""); result.Error == "" || result.WireGuardPath != "wireguard" {
+		t.Fatalf("a failed in-scope DNS request changed branches: %+v", result)
+	}
+	if result := client.ProbeDNS(context.Background(), "outside.test", ""); result.Error != "" || result.WireGuardPath != "physical" {
+		t.Fatalf("an out-of-scope DNS request needs the physical path: %+v", result)
+	}
+	if ips, err := lookup("scoped.test"); err == nil || len(ips) != 0 {
+		t.Fatalf("ordinary DNS lookup reused a fallback from another branch: %v, %v", ips, err)
+	}
+	if ips, err := lookup("outside.test"); err != nil || len(ips) != 1 {
+		t.Fatalf("ordinary out-of-scope DNS lookup failed: %v, %v", ips, err)
+	}
+	get("outside-proxy", "192.0.2.1:80", "via proxy")
+	scoped, _ := client.instance.Outbound().Outbound("scoped-proxy")
+	connectionCtx, stopConnection := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stopConnection()
+	if conn, err := scoped.DialContext(connectionCtx, N.NetworkTCP, M.ParseSocksaddr("192.0.2.1:80")); err == nil {
+		_ = conn.Close()
+		t.Fatal("an in-scope business connection changed branches after WG stopped")
+	}
+	scopedRoute, _ := client.instance.Outbound().Outbound("scoped-wg")
+	resolvedCtx, stopResolved := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer stopResolved()
+	preResolved := []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("10.67.0.1")}
+	if conn, err := scopedRoute.(*wireGuardRoute).DialParallelNetwork(resolvedCtx, N.NetworkTCP,
+		M.ParseSocksaddr("mixed-node.test:"+serverPort), preResolved, nil, 0); err == nil {
+		_ = conn.Close()
+		t.Fatal("pre-resolved domain candidates changed branches after WG stopped")
+	}
 	get("direct", httpServer.Listener.Addr().String(), "via peer")
 	get("proxy-unmatched", "192.0.2.1:80", "via proxy")
 	outbound, _ := client.instance.Outbound().Outbound("direct")
@@ -233,6 +302,31 @@ func TestWireGuardRouteThroughRealPeer(t *testing.T) {
 	if err == nil {
 		conn.Close()
 		t.Fatal("covered destination unexpectedly connected after the WireGuard peer stopped")
+	}
+}
+
+func TestWireGuardScopeKeepsMixedAddressCandidatesOnOneBranch(t *testing.T) {
+	route := wireGuardRoute{options: wireGuardRouteOptions{
+		Allowed:              []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("fd00::/64")},
+		Scope:                []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24"), netip.MustParsePrefix("fd00::/64")},
+		FallbackOutsideScope: true,
+	}}
+	outside := netip.MustParseAddr("192.0.2.1")
+	inside := netip.MustParseAddr("fd00::5")
+	candidates, tunnel, err := route.selectPath([]netip.Addr{outside, inside})
+	if err != nil || !tunnel || len(candidates) != 1 || candidates[0] != inside {
+		t.Fatalf("mixed candidates: %v, %v, %v", candidates, tunnel, err)
+	}
+	if route.accepts(outside, true) || route.accepts(inside, false) {
+		t.Fatal("UDP can cross a selected branch")
+	}
+	candidates, tunnel, err = route.selectPath([]netip.Addr{outside})
+	if err != nil || tunnel || len(candidates) != 1 || candidates[0] != outside {
+		t.Fatalf("outside candidates: %v, %v, %v", candidates, tunnel, err)
+	}
+	route.options.Allowed = route.options.Allowed[:1]
+	if _, tunnel, err := route.selectPath([]netip.Addr{outside, inside}); err == nil || !tunnel {
+		t.Fatal("an address in scope without an eligible peer switched to physical")
 	}
 }
 

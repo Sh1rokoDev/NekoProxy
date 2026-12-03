@@ -197,6 +197,8 @@ class DnsProbeResult {
       rule = json['rule'] as int?,
       ruleId = json['rule_id'] as String?,
       upstreamAddress = json['address'] as String?,
+      wireGuardAddress = json['wireguard_address'] as String?,
+      wireGuardPath = json['wireguard_path'] as String?,
       detours = (json['detours'] as List? ?? const [])
           .whereType<String>()
           .toList(),
@@ -211,6 +213,8 @@ class DnsProbeResult {
   final int? rule;
   final String? ruleId;
   final String? upstreamAddress;
+  final String? wireGuardAddress;
+  final String? wireGuardPath;
   final List<String> detours;
   final String? stage;
   final String? error;

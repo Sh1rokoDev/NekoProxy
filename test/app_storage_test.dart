@@ -154,6 +154,40 @@ void main() {
       expect(await paths.stateFile.readAsString(), current);
     });
 
+    test('v4 仅 WireGuard 状态清除自动代理选择并原子升级', () async {
+      final legacy = AppSnapshot.empty().toJson()
+        ..['version'] = 4
+        ..['outboundMode'] = OutboundMode.wireGuard.name;
+      legacy['settings']['selectionMode'] = SelectionMode.auto.name;
+      final key = List<int>.filled(32, 7);
+      await paths.stateKeyFile.writeAsString(base64Encode(key));
+      final encrypted = await AesGcm.with256bits().encrypt(
+        utf8.encode(jsonEncode(legacy)),
+        secretKey: SecretKey(key),
+      );
+      final original = jsonEncode({
+        'encrypted': true,
+        'version': 2,
+        'nonce': base64Encode(encrypted.nonce),
+        'cipher': base64Encode(encrypted.cipherText),
+        'mac': base64Encode(encrypted.mac.bytes),
+      });
+      await paths.stateFile.writeAsString(original);
+
+      final first = await storage.load();
+      expect(first.migrated, isTrue);
+      expect(first.migratedFrom, 4);
+      expect(first.warning, contains('清除'));
+      expect(first.snapshot.settings.selectionMode, SelectionMode.manual);
+      expect(first.snapshot.toJson()['version'], AppSnapshot.formatVersion);
+      final migrationBackup = File('${paths.stateFile.path}.routing-v4');
+      expect(await migrationBackup.readAsString(), original);
+      final second = await storage.load();
+      expect(second.migrated, isFalse);
+      expect(second.warning, isNull);
+      expect(second.snapshot.settings.selectionMode, SelectionMode.manual);
+    });
+
     test('后台读取大状态时保留设置和原有的重复节点清理规则', () async {
       final nodes = List.generate(
         1200,

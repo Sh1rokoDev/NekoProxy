@@ -68,7 +68,7 @@ void main() {
     expect(controller.refreshingConnectionInfo, isFalse);
   });
 
-  test('仅 WireGuard 模式探测隧道端点，失败清除延迟且断开后丢弃迟到结果', () async {
+  test('仅 WireGuard 模式探测实际路由，失败清除延迟且断开后丢弃迟到结果', () async {
     final key = base64Encode(List.filled(32, 2));
     final profile = WireGuardProfile(
       id: 'wg',
@@ -100,7 +100,7 @@ AllowedIPs = 0.0.0.0/0
       );
     addTearDown(controller.dispose);
     addTearDown(controller.disconnect);
-    const tag = ConfigCompiler.wireGuardTag;
+    const tag = ConfigCompiler.wireGuardRouteTag;
 
     await controller.connect();
     expect(runtime.probes.keys, [tag]);
@@ -116,10 +116,10 @@ AllowedIPs = 0.0.0.0/0
     expect(runtime.batchSizes, [1, 1]);
     runtime.probes
         .remove(tag)!
-        .complete(const RuntimeTestResult(error: '测试目标在 AllowedIPs 之外'));
+        .complete(const RuntimeTestResult(error: 'WireGuard 路由探测失败'));
     await refresh;
     expect(controller.wireGuardLatency?.delay, isNull);
-    expect(controller.wireGuardLatency?.error, '测试目标在 AllowedIPs 之外');
+    expect(controller.wireGuardLatency?.error, 'WireGuard 路由探测失败');
 
     final inactive = WireGuardProfile(
       id: 'other',

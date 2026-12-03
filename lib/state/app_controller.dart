@@ -274,7 +274,9 @@ class AppController extends ChangeNotifier {
       ..wireGuardProfileId = wireGuardId;
     draft.settings
       ..manualNodeId = proxyNodeId
-      ..selectionMode = selection;
+      ..selectionMode = mode == OutboundMode.wireGuard
+          ? SelectionMode.manual
+          : selection;
   });
 
   Future<void> _updateRouting(void Function(AppSnapshot) update) async {
@@ -392,9 +394,11 @@ class AppController extends ChangeNotifier {
     final node = onlyWireGuard ? null : reportedNode;
     if (profile == null && node == null) return;
     if (profile != null && isWireGuardTestRequested(profile.id)) return;
-    // Dial the endpoint directly so split-tunnel profiles cannot measure the
-    // physical connection when the test URL is outside AllowedIPs.
-    final tag = profile != null ? ConfigCompiler.wireGuardTag : _effectiveTag;
+    // Measure the selected route so the probe obeys the same AllowedIPs and
+    // DNS policy as user traffic.
+    final tag = profile != null
+        ? ConfigCompiler.wireGuardRouteTag
+        : _effectiveTag;
     if (tag == null) return;
     final generation = _pollGeneration;
     final previous = _connectionProbe;
@@ -567,7 +571,10 @@ class AppController extends ChangeNotifier {
   }
 
   String get currentGroupLabel {
-    if (settings.selectionMode == SelectionMode.auto) return '自动选择';
+    if (outboundMode != OutboundMode.wireGuard &&
+        settings.selectionMode == SelectionMode.auto) {
+      return '自动选择';
+    }
     return '手动选择';
   }
 
@@ -776,6 +783,9 @@ class AppController extends ChangeNotifier {
       throw const ConfigCompileException('当前出站由完整自定义配置接管。');
     }
     draft.chainProxyEnabled = enabled;
+    if (!enabled && draft.outboundMode == OutboundMode.wireGuard) {
+      draft.settings.selectionMode = SelectionMode.manual;
+    }
   }, allowMissing: !enabled);
 
   Future<void> selectWireGuard(String id) => _changeWireGuard((draft) {
@@ -1162,17 +1172,12 @@ class AppController extends ChangeNotifier {
 
   Future<void> setSelectionMode(SelectionMode mode) async {
     if (_changingWireGuard || _applyingConfig) return;
-    if (outboundMode == OutboundMode.wireGuard && mode == SelectionMode.auto) {
-      try {
-        await _changeWireGuard((draft) {
-          if (!draft.hasNodes) {
-            throw const ConfigCompileException('请先添加 sing-box 节点。');
-          }
-          draft.standaloneOutbound = StandaloneOutbound.singBox;
-          draft.settings.selectionMode = mode;
-        });
-      } on Exception catch (error) {
-        _setError(_friendlyError(error));
+    if (outboundMode == OutboundMode.wireGuard) {
+      if (settings.selectionMode != SelectionMode.manual) {
+        settings.selectionMode = SelectionMode.manual;
+        await _saveSnapshot(snapshot);
+        notifyListeners();
+        if (running) await restartCore();
       }
       return;
     }
@@ -1228,7 +1233,9 @@ class AppController extends ChangeNotifier {
     node.autoEnabled = !node.autoEnabled;
     await _saveSnapshot(snapshot);
     notifyListeners();
-    if (running && settings.selectionMode == SelectionMode.auto) {
+    if (running &&
+        outboundMode != OutboundMode.wireGuard &&
+        settings.selectionMode == SelectionMode.auto) {
       await restartCore();
     }
   }
@@ -1242,7 +1249,9 @@ class AppController extends ChangeNotifier {
     group.autoEnabled = !group.autoEnabled;
     await _saveSnapshot(snapshot);
     notifyListeners();
-    if (running && settings.selectionMode == SelectionMode.auto) {
+    if (running &&
+        outboundMode != OutboundMode.wireGuard &&
+        settings.selectionMode == SelectionMode.auto) {
       await restartCore();
     }
   }
@@ -2060,6 +2069,7 @@ class AppController extends ChangeNotifier {
           ..addAll(offlineDelays);
         _offlineTestUrl = url;
       } else if (running &&
+          outboundMode != OutboundMode.wireGuard &&
           settings.selectionMode == SelectionMode.auto &&
           !snapshot.useCustomConfig) {
         await _refreshAutoSelection(roundDelays);
@@ -2129,7 +2139,9 @@ class AppController extends ChangeNotifier {
             _connectionProbe = null;
           }
           if (run != _testGeneration) break;
-          const tag = ConfigCompiler.wireGuardTag;
+          final tag = temporary
+              ? ConfigCompiler.wireGuardTag
+              : ConfigCompiler.wireGuardRouteTag;
           result = (await runtime.test([tag], url))[tag];
         } catch (error) {
           requestError = _friendlyError(error);

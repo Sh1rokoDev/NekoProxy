@@ -384,7 +384,8 @@ class ConfigCompiler {
         (target == CompileTarget.android
             ? settings.vpnEnabled
             : settings.tunEnabled);
-    final selectionAuto = settings.selectionMode == SelectionMode.auto;
+    final selectionAuto =
+        !wireGuardOnly && settings.selectionMode == SelectionMode.auto;
     final autoNodes = autoCandidates(nodes, snapshot.subscriptions).toList();
     final useAuto = selectionAuto && autoNodes.isNotEmpty;
     if (selectionAuto && autoNodes.isEmpty) {
@@ -1080,10 +1081,41 @@ class ConfigCompiler {
           if (resolver.backup.isNotEmpty) {
             upstream('$tag-fallback', resolver.backup, '');
           }
+          final wireGuardFallbackDns =
+              resolver.server.trim().toLowerCase() != 'local' &&
+                  outbound == wireGuardRouteTag &&
+                  wireGuard != null
+              ? wireGuard.profile.dns
+                    .where(
+                      (ip) => _wireGuardCovers(
+                        ip,
+                        wireGuard.networks ?? wireGuard.allowed,
+                      ),
+                    )
+                    .toList()
+              : const <String>[];
+          final automaticFallback =
+              resolver.backup.isEmpty && wireGuardFallbackDns.isNotEmpty
+              ? '$tag-fallback'
+              : null;
+          final wireGuardFallbackDomains =
+              wireGuard?.profile.searchDomains ?? const <String>[];
+          if (automaticFallback != null) {
+            servers.add({
+              'tag': automaticFallback,
+              'type': 'neko-wireguard-dns',
+              'servers': wireGuardFallbackDns,
+              if (wireGuardFallbackDomains.isNotEmpty)
+                'search_domains': wireGuardFallbackDomains,
+              'detour': wireGuardRouteTag,
+            });
+          }
           observed(
             tag,
             '$tag-transport',
-            fallback: resolver.backup.isEmpty ? null : '$tag-fallback',
+            fallback: resolver.backup.isNotEmpty
+                ? '$tag-fallback'
+                : automaticFallback,
             keepWireGuardBranch: usesWg && wireGuard?.networks != null,
           );
           return tag;

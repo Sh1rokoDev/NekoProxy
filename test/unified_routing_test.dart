@@ -263,6 +263,41 @@ void main() {
     }
   });
 
+  test(
+    'version four WireGuard-only state clears the invalid proxy auto mode',
+    () {
+      final old = _fixture(OutboundMode.wireGuard, SplitMode.rule).toJson()
+        ..['version'] = 4;
+      old['settings']['selectionMode'] = SelectionMode.auto.name;
+
+      final migrated = AppSnapshot.fromJson(old);
+
+      expect(migrated.outboundMode, OutboundMode.wireGuard);
+      expect(migrated.settings.selectionMode, SelectionMode.manual);
+      expect(migrated.toJson()['version'], AppSnapshot.formatVersion);
+      expect(
+        AppSnapshot.fromJson(migrated.toJson()).toJson(),
+        migrated.toJson(),
+      );
+    },
+  );
+
+  test(
+    'WireGuard-only compilation ignores a stale proxy auto-selection flag',
+    () {
+      final snapshot = _fixture(OutboundMode.wireGuard, SplitMode.rule)
+        ..settings.selectionMode = SelectionMode.auto;
+
+      final config = _compile(snapshot);
+
+      expect(config.warnings, isNot(contains('自动选择没有候选节点，已暂时使用手动选择。')));
+      expect(
+        config.json['outbounds'],
+        isNot(contains(containsPair('tag', 'auto'))),
+      );
+    },
+  );
+
   test('DNS-only and mixed rules remain in independent projections of the same order', () {
     final snapshot = _fixture(OutboundMode.proxy, SplitMode.rule);
     snapshot.rules.insertAll(0, [

@@ -88,7 +88,9 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
         mode: _preset,
         wireGuardNetworks: _scoped ? splitRuleValues(_networks.text) : null,
         wireGuardId: _wireGuard,
-        selection: _auto ? SelectionMode.auto : SelectionMode.manual,
+        selection: _preset != OutboundMode.wireGuard && _auto
+            ? SelectionMode.auto
+            : SelectionMode.manual,
         proxyNodeId: _proxy,
       );
       if (mounted) Navigator.of(context).pop();
@@ -180,7 +182,12 @@ class _OutboundSettingsPageState extends State<OutboundSettingsPage> {
                       ),
                     ],
                     onChanged: editable
-                        ? (value) => setState(() => _preset = value ?? _preset)
+                        ? (value) => setState(() {
+                            _preset = value ?? _preset;
+                            if (_preset == OutboundMode.wireGuard) {
+                              _auto = false;
+                            }
+                          })
                         : null,
                   ),
                   if (hasWg)

@@ -1033,7 +1033,13 @@ class AppSnapshot {
                : StandaloneOutbound.singBox),
        wireGuardGroups =
            wireGuardGroups ??
-           (wireGuardProfiles.isEmpty ? [] : [WireGuardGroup.legacy]);
+           (wireGuardProfiles.isEmpty ? [] : [WireGuardGroup.legacy]) {
+    if (!useCustomConfig &&
+        outboundMode == OutboundMode.wireGuard &&
+        settings.selectionMode == SelectionMode.auto) {
+      settings.selectionMode = SelectionMode.manual;
+    }
+  }
 
   AppSettings settings;
   List<Subscription> subscriptions;
@@ -1079,6 +1085,11 @@ class AppSnapshot {
       standaloneOutbound = mode == OutboundMode.wireGuard
           ? StandaloneOutbound.wireGuard
           : StandaloneOutbound.singBox;
+      if (!useCustomConfig &&
+          mode == OutboundMode.wireGuard &&
+          settings.selectionMode == SelectionMode.auto) {
+        settings.selectionMode = SelectionMode.manual;
+      }
     }
   }
 
@@ -1092,7 +1103,7 @@ class AppSnapshot {
     return null;
   }
 
-  static const formatVersion = 4;
+  static const formatVersion = 5;
 
   List<ProxyNode> get allNodes => [
     for (final sub in subscriptions) ...sub.nodes,
@@ -1154,6 +1165,7 @@ class AppSnapshot {
     final legacy = json['version'] == 2;
     if (legacy) return _migrateRouting(json);
     if (json['version'] == 3) return _migrateWireGuardNetworks(json);
+    if (json['version'] == 4) return _migrateWireGuardAutoSelection(json);
     if (json['version'] != formatVersion) {
       throw const FormatException('不支持的数据格式版本');
     }
@@ -1319,6 +1331,27 @@ class AppSnapshot {
       'settings': settings,
       'wireGuardNetworks': networks,
     });
+  }
+
+  static AppSnapshot _migrateWireGuardAutoSelection(Map<String, dynamic> json) {
+    final settings = Map<String, dynamic>.from(json['settings'] as Map);
+    _clearWireGuardOnlyAutoSelection(json, settings);
+    return AppSnapshot.fromJson({
+      ...json,
+      'version': formatVersion,
+      'settings': settings,
+    });
+  }
+
+  static void _clearWireGuardOnlyAutoSelection(
+    Map<String, dynamic> json,
+    Map<String, dynamic> settings,
+  ) {
+    if (json['useCustomConfig'] != true &&
+        json['outboundMode'] == OutboundMode.wireGuard.name &&
+        settings['selectionMode'] == SelectionMode.auto.name) {
+      settings['selectionMode'] = SelectionMode.manual.name;
+    }
   }
 
   static Iterable<RoutingRule> _migrateDnsRules(Object? items) sync* {

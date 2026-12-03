@@ -102,8 +102,15 @@ LoadResult _decodeSnapshot(List<int> clear) {
   );
   final duplicates = snapshot.pruneDuplicateNodeIds();
   final version = snapshotJson['version'];
-  final migrated = version == 2 || version == 3;
+  final migrated = version == 2 || version == 3 || version == 4;
+  final storedSettings = snapshotJson['settings'] as Map?;
+  final clearedWireGuardAutoSelection =
+      version == 4 &&
+      snapshotJson['useCustomConfig'] != true &&
+      snapshotJson['outboundMode'] == OutboundMode.wireGuard.name &&
+      storedSettings?['selectionMode'] == SelectionMode.auto.name;
   final warning = switch ((version, snapshotJson['wireGuardSplit'])) {
+    _ when clearedWireGuardAutoSelection => '已清除仅 WireGuard 路径中的代理自动选择状态。',
     (3, true) when snapshot.wireGuardNetworks != null =>
       '已升级 WG 网段。未命中的 DNS 查询现在使用代理路径 DNS（${snapshot.settings.dnsOrDefault.proxyServer}），请在路由页核对后重新连接。',
     (3, true) => '已升级 WG 全局路径，继续要求流量经过 WireGuard。请在路由页核对后重新连接。',
@@ -113,7 +120,9 @@ LoadResult _decodeSnapshot(List<int> clear) {
     snapshot,
     migratedFrom: migrated ? version as int : null,
     warning: migrated
-        ? warning
+        ? version == 4 && !clearedWireGuardAutoSelection
+              ? null
+              : warning
         : duplicates > 0
         ? '检测到 $duplicates 个重复节点，已自动清理。'
         : null,

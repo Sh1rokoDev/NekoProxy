@@ -418,6 +418,36 @@ void main() {
     expect(find.text('自动'), findsNothing);
     expect(tester.takeException(), isNull);
   });
+  testWidgets('从自动选择切换到仅 WireGuard 会清除代理选择状态', (tester) async {
+    final controller = _newController(withProxy: true);
+    await controller.saveWireGuardGroup('校园', id: WireGuardGroup.legacy.id);
+    controller.settings.selectionMode = SelectionMode.auto;
+    await controller.saveWireGuardProfile(_profile('a'));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppScope(controller: controller, child: const AppShell()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _tap(tester, find.text('路由'));
+    await _tap(tester, find.text('默认路径'));
+    await _tap(tester, find.widgetWithText(InputDecorator, '路径预设'));
+    await _tap(tester, find.text('仅 WireGuard').last);
+    expect(find.text('自动选择代理节点'), findsNothing);
+    await _tap(tester, find.widgetWithText(InputDecorator, 'WireGuard 配置'));
+    await _tap(tester, find.text('隧道 a').last);
+    await _tap(tester, find.text('应用路径'));
+
+    expect(controller.outboundMode, OutboundMode.wireGuard);
+    expect(controller.settings.selectionMode, SelectionMode.manual);
+    expect(
+      controller.compile().warnings,
+      isNot(contains('自动选择没有候选节点，已暂时使用手动选择。')),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   test('manual and automatic proxy changes preserve the first stage and failed saves are atomic', () async {
     final controller = _newController(withProxy: true);
     await controller.saveWireGuardGroup('校园', id: WireGuardGroup.legacy.id);
@@ -448,7 +478,19 @@ void main() {
     await controller.setChainProxyEnabled(false);
     expect(controller.outboundMode, OutboundMode.wireGuard);
     expect(controller.activeWireGuard?.id, 'b');
+    expect(controller.settings.selectionMode, SelectionMode.manual);
+    await controller.setChainProxyEnabled(true);
+    await controller.setSelectionMode(SelectionMode.auto);
     expect(controller.settings.selectionMode, SelectionMode.auto);
+    await controller.saveRoutingPreset(
+      mode: OutboundMode.wireGuard,
+      wireGuardNetworks: null,
+      wireGuardId: 'b',
+      selection: SelectionMode.auto,
+      proxyNodeId: 'b',
+    );
+    expect(controller.outboundMode, OutboundMode.wireGuard);
+    expect(controller.settings.selectionMode, SelectionMode.manual);
     await controller.deleteWireGuardGroup(WireGuardGroup.legacy.id);
     expect(controller.canConnect, isFalse);
     expect(controller.snapshot.wireGuardProfiles, isEmpty);

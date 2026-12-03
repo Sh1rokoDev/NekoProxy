@@ -303,6 +303,60 @@ AllowedIPs = 172.16.0.7/16
       );
     },
   );
+  test('standalone WG DNS is the automatic same-path fallback', () {
+    final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0');
+    final config = _compile(snapshot, CompileTarget.android).json;
+    final servers = (config['dns']['servers'] as List).cast<Map>();
+    final proxy = servers.singleWhere((server) => server['tag'] == 'dns-proxy');
+    final fallback = servers.singleWhere(
+      (server) => server['tag'] == 'dns-proxy-fallback',
+    );
+
+    expect(proxy['fallback'], 'dns-proxy-fallback');
+    expect(fallback['type'], 'neko-wireguard-dns');
+    expect(fallback['servers'], ['10.10.0.53']);
+    expect(fallback['detour'], 'wireguard-path');
+  });
+  test('explicit DNS backup takes precedence over automatic WG fallback', () {
+    final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0');
+    snapshot.settings.dnsOrDefault.proxyBackup =
+        'https://backup.example/dns-query';
+    final config = _compile(snapshot, CompileTarget.android).json;
+    final servers = (config['dns']['servers'] as List).cast<Map>();
+    final fallback = servers.singleWhere(
+      (server) => server['tag'] == 'dns-proxy-fallback',
+    );
+
+    expect(fallback['type'], 'https');
+    expect(fallback['server'], 'backup.example');
+    expect(fallback['detour'], 'neko-dial-dns-proxy-fallback');
+  });
+  test('WG DNS is not a fallback outside the configured route scope', () {
+    final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0')
+      ..wireGuardNetworks = ['10.20.0.0/24'];
+    final config = _compile(snapshot, CompileTarget.android).json;
+    final servers = (config['dns']['servers'] as List).cast<Map>();
+
+    expect(
+      servers.any((server) => server['tag'] == 'dns-proxy-fallback'),
+      isFalse,
+    );
+  });
+  test('chained proxy DNS keeps its configured resolver path', () {
+    final snapshot = _snapshot(OutboundMode.wireGuardProxy, '0.0.0.0/0')
+      ..subscriptions.add(_proxyGroup());
+    final config = _compile(snapshot, CompileTarget.android).json;
+    final servers = (config['dns']['servers'] as List).cast<Map>();
+
+    expect(
+      servers.any(
+        (server) =>
+            server['tag'] == 'dns-proxy-fallback' &&
+            server['type'] == 'neko-wireguard-dns',
+      ),
+      isFalse,
+    );
+  });
   test('Windows standalone forwards TUN packets after DNS hijacking', () {
     final snapshot = _snapshot(OutboundMode.wireGuard, '0.0.0.0/0, ::/0')
       ..settings.tunEnabled = true;

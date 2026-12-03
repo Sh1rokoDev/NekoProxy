@@ -65,7 +65,9 @@ class _NodesPageState extends State<NodesPage> {
               !entry.group.name.toLowerCase().contains(_query) &&
               entry.profiles.isEmpty,
         );
-    final automatic = controller.settings.selectionMode == SelectionMode.auto;
+    final automatic =
+        controller.outboundMode != OutboundMode.wireGuard &&
+        controller.settings.selectionMode == SelectionMode.auto;
     final highlightedNode = !controller.showsRuleMode
         ? null
         : !automatic

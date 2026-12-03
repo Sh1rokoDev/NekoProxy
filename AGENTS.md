@@ -132,7 +132,7 @@ flutter test
 ## 11. 规则集
 
 - `assets/rules/` 下的 `.srs` 与 `manifest.json` 由 `scripts/sync-rules.ps1` 在构建前生成，不纳入版本控制。输入是 `v2fly/domain-list-community` 的完整 `dlc.dat` 和 `v2fly/geoip` 的完整 `geoip.dat`。
-- `build-windows.ps1` 与 `build-android.ps1` 必须保持对同步脚本的调用；新增构建入口也必须先同步规则集，避免打包空的 `assets/rules/`。
+- `scripts/windows/`、`scripts/android/`、`scripts/linux/` 下的构建入口都必须在 Flutter 构建前同步规则集。本地构建解析最新稳定版，发布工作流先生成一份规则，并把同一份经过大小和 SHA-256 校验的规则及对应核心版本交给三个平台。
 - 构建与运行时复用 `runtime/rulesets` 中的 SRS 转换逻辑。下载时按 GitHub 发布元数据验证文件大小和 SHA-256。清单记录上游发布标签、数据库哈希及生成文件的哈希，发布说明应记录实际使用的两个上游标签。
 - 客户端把完整的新版本写入用户数据目录，校验通过后切换清单。当前会话继续使用启动时的规则文件，新版本在下次连接时加载。
 

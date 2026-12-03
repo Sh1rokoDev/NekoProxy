@@ -1,25 +1,32 @@
 param(
-    [string]$DistDir = ""
+    [string]$OutputDir = ""
 )
 
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
-. (Join-Path $PSScriptRoot "version.ps1")
+$scripts = Split-Path -Parent $PSScriptRoot
+$root = Split-Path -Parent $scripts
+. (Join-Path $scripts "version.ps1")
+. (Join-Path $scripts "packaging.ps1")
 $version = Get-NekoVersionInfo -Root $root
-if ([string]::IsNullOrWhiteSpace($DistDir)) {
-    $DistDir = Join-Path $root "dist"
-}
-$DistDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DistDir)
+$OutputDir = Resolve-NekoPackageDirectory -Root $root -OutputDir $OutputDir
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+$OutputDir = (Resolve-Path -LiteralPath $OutputDir).ProviderPath
 $packageName = "NekoProxy-$($version.Version)-windows-x64"
 
-& (Join-Path $PSScriptRoot "build-windows.ps1")
-if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
-
 $release = Join-Path $root "build\windows\x64\runner\Release"
-if (-not (Test-Path $release)) { throw "Windows release directory not found: $release" }
+if (-not (Test-Path -LiteralPath $release -PathType Container)) {
+    throw 'Windows build outputs are missing. Run scripts/windows/build.ps1 first.'
+}
 
-$target = Join-Path $DistDir "NekoProxy-windows-x64"
-if (Test-Path $target) { Remove-Item $target -Recurse -Force }
+$target = Join-Path $OutputDir "NekoProxy-windows-x64"
+if (Test-Path -LiteralPath $target) {
+    $staged = Get-Item -LiteralPath $target -Force
+    if (-not $staged.PSIsContainer -or ($staged.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Split-Path -Parent $staged.FullName) -ne $OutputDir) {
+        throw "Unsafe Windows package staging directory: $target"
+    }
+    Remove-Item -LiteralPath $staged.FullName -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $target | Out-Null
 # Incremental builds may retain binaries shipped by older releases.
 Copy-Item (Join-Path $release "*") $target -Recurse -Exclude "nekoproxy-helper.exe", "libcronet.dll"
@@ -34,11 +41,10 @@ Copy-Item (Join-Path $root "third_party\wintun-LICENSE.txt") (Join-Path $target 
 Copy-Item (Join-Path $root "third_party\wfp-LICENSE.txt") (Join-Path $target "third_party")
 
 $zipName = "$packageName.zip"
-$zip = Join-Path $DistDir $zipName
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path $target -DestinationPath $zip
-$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText("$zip.sha256", "$hash *$zipName`n", (New-Object Text.UTF8Encoding($false)))
+$zip = Join-Path $OutputDir $zipName
+if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+Compress-Archive -LiteralPath $target -DestinationPath $zip
+Write-NekoPackageChecksum -Artifact $zip -Binary
 Write-Host "Portable package: $zip"
 
 $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
@@ -65,13 +71,13 @@ $fileVersion = "$($version.BaseVersion).$($version.BuildNumber)"
 & $makensis "/V2" "/INPUTCHARSET" "UTF8" `
     "/DFILE_VERSION=$fileVersion" `
     "/DDISPLAY_VERSION=$($version.Version)" `
-    "/DOUTPUT_DIR=$DistDir" `
+    "/DOUTPUT_DIR=$OutputDir" `
     "/DPAYLOAD_DIR=$target" `
     (Join-Path $PSScriptRoot "installer-windows.nsi")
 if ($LASTEXITCODE -ne 0) { throw "NSIS build failed" }
 $setupName = "$packageName-setup.exe"
-$setup = Join-Path $DistDir $setupName
+$setup = Join-Path $OutputDir $setupName
 if (-not (Test-Path $setup)) { throw "Installer was not created: $setup" }
-$setupHash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-[IO.File]::WriteAllText("$setup.sha256", "$setupHash *$setupName`n", (New-Object Text.UTF8Encoding($false)))
+Write-NekoPackageChecksum -Artifact $setup -Binary
+Copy-NekoRulesManifest -FlutterAssets (Join-Path $target 'data/flutter_assets') -OutputDir $OutputDir
 Write-Host "Installer: $setup"

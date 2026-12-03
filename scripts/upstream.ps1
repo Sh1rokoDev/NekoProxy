@@ -24,12 +24,13 @@ function Invoke-WithLatestNekoRuntime {
     param(
         [Parameter(Mandatory)][string]$Root,
         [Parameter(Mandatory)][scriptblock]$Build,
+        [string]$CoreVersion,
         [switch]$UseWorkingTree
     )
 
     $go = (Get-Command go -ErrorAction SilentlyContinue).Source
     if (-not $go) { throw 'Go not found on PATH. Install Go 1.26.11+ and add it to PATH.' }
-    $tag = Get-LatestGitHubReleaseTag 'SagerNet/sing-box'
+    $tag = if ($CoreVersion) { $CoreVersion } else { Get-LatestGitHubReleaseTag 'SagerNet/sing-box' }
     if ($tag -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
         throw "Unexpected stable sing-box release tag: $tag."
     }
@@ -70,7 +71,7 @@ function Invoke-WithLatestNekoRuntime {
 
             $resolved = & $go list -m -f '{{.Version}}{{if .Replace}} (replaced){{end}}' github.com/sagernet/sing-box
             if ($LASTEXITCODE -ne 0 -or $resolved -cne $tag) {
-                throw "Go did not resolve the latest sing-box release $tag."
+                throw "Go did not resolve the requested sing-box release $tag."
             }
         } finally {
             Pop-Location

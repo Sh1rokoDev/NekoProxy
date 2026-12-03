@@ -1,27 +1,11 @@
 name: Release
-run-name: >-
-  ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') &&
-  format('Release {0}', inputs.release_tag) ||
-  (github.ref_type == 'branch' && 'Warm Android Gradle cache' || format('Release {0}', github.ref_name)) }}
+run-name: Release ${{ github.ref_name }}
 
 on:
   push:
-    branches: [main]
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
-    paths:
-      - '.github/workflows/release.yml'
-      - 'android/**/*.gradle'
-      - 'android/**/*.gradle.kts'
-      - 'android/gradle.properties'
-      - 'android/gradle/**'
-      - 'pubspec.lock'
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: Existing release tag to rebuild and publish
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -29,44 +13,32 @@ permissions:
 concurrency:
   # Tag deletion events must not displace a pending publish for a pushed tag.
   group: >-
-    release-${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.ref }}${{ github.event.deleted && '-deleted' || '' }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+    release-${{ github.ref }}${{ github.event.deleted && '-deleted' || '' }}
 
 jobs:
-  build:
-    if: >-
-      !github.event.deleted &&
-      ((github.event_name == 'push' && github.ref_type == 'tag') ||
-       (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') ||
-       (github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch))
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: >-
-          ${{ (github.ref_type == 'tag' ||
-               (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) &&
-              fromJSON('["windows", "android", "linux"]') || fromJSON('["android"]') }}
-    name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform == 'linux' && 'ubuntu-24.04' || 'windows-2025' }}
-    timeout-minutes: 60
-    env:
+  prepare-release:
+    if: &release-event github.ref_type == 'tag' && !github.event.deleted
+    name: Prepare release rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env: &build-env
       GOPROXY: https://proxy.golang.org,direct
-      NEKO_RELEASE_BUILD: >-
-        ${{ github.ref_type == 'tag' ||
-            (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') }}
+    # Successful jobs keep their outputs when only failed jobs are rerun.
+    outputs:
+      rules-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      rules-manifest-sha256: ${{ steps.rules.outputs.manifest-sha256 }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-build-source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') &&
-            format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Validate release tag
-        if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         shell: pwsh
         env:
-          NEKO_RELEASE_TAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.ref_name }}
+          NEKO_RELEASE_TAG: ${{ github.ref_name }}
         run: |
           if ($env:NEKO_RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
             throw "Invalid release tag: $env:NEKO_RELEASE_TAG."
@@ -76,54 +48,57 @@ jobs:
           if ($env:NEKO_RELEASE_TAG -cne "v$($version.BaseVersion)") {
             throw "Release tag must match pubspec.yaml: v$($version.BaseVersion)."
           }
-          if ($IsLinux -and (git status --porcelain)) { throw 'Release checkout must be clean.' }
+          if (git status --porcelain) { throw 'Release checkout must be clean.' }
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        with:
-          ref: ${{ github.ref }}
-          path: .workflow-source
-          persist-credentials: false
-
-      - name: Restore release tooling
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        shell: pwsh
-        run: Copy-Item -LiteralPath .workflow-source/scripts/verify-android-signature.ps1 -Destination scripts/verify-android-signature.ps1
-
-      - name: Set Gradle user home
-        if: matrix.platform == 'android'
-        shell: pwsh
-        run: |
-          $gradleHome = Join-Path $env:USERPROFILE '.nekoproxy-gradle'
-          "GRADLE_USER_HOME=$gradleHome" >> $env:GITHUB_ENV
-
-      - name: Restore Android Gradle dependencies
-        if: matrix.platform == 'android'
-        id: gradle-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          # Cache downloaded dependencies and the Wrapper distribution, excluding Gradle's module locks.
-          path: &gradle-dependency-paths |
-            ~/.nekoproxy-gradle/caches/modules-2/files-2.1
-            ~/.nekoproxy-gradle/caches/modules-2/metadata-*
-            ~/.nekoproxy-gradle/wrapper/dists
-          key: >-
-            android-gradle-${{ runner.os }}-${{ runner.arch }}-${{
-              hashFiles('.github/workflows/release.yml', 'android/**/*.gradle', 'android/**/*.gradle.kts',
-                'android/gradle.properties', 'android/gradle/**', 'pubspec.lock') }}
-          lookup-only: ${{ github.ref_type == 'branch' }}
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: env.NEKO_RELEASE_BUILD == 'true' || steps.gradle-cache.outputs.cache-hit != 'true'
+      - &setup-go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
           # Release tags cannot reuse each other's caches.
           cache: false
 
-      - name: Set up Flutter
-        if: runner.os == 'Windows' && (env.NEKO_RELEASE_BUILD == 'true' || steps.gradle-cache.outputs.cache-hit != 'true')
+      - name: Resolve upstream versions and compile rules
+        id: rules
         shell: pwsh
+        env:
+          NEKO_RULES_GITHUB_TOKEN: ${{ github.token }}
+          NEKO_RULES_DIR: ${{ runner.temp }}/prepared-rules
         run: |
+          ./scripts/sync-rules.ps1 -OutputDir $env:NEKO_RULES_DIR -RequireLatest
+          $manifest = Join-Path $env:NEKO_RULES_DIR 'manifest.json'
+          $hash = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          "manifest-sha256=$hash" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: prepared-rules-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prepared-rules
+          if-no-files-found: error
+
+  build-windows:
+    if: *release-event
+    needs: prepare-release
+    name: Build Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env: *build-env
+    outputs: &build-outputs
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - *checkout-build-source
+
+      - &download-prepared-rules
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare-release.outputs.rules-artifact-id || 'missing' }}
+          path: ${{ runner.temp }}/prepared-rules
+
+      - *setup-go
+
+      - name: Set up Flutter
+        shell: pwsh
+        run: &setup-windows-flutter |
           $sdk = Join-Path $env:RUNNER_TEMP 'flutter'
           git clone --quiet --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git $sdk
           if ($LASTEXITCODE -ne 0) { throw 'Flutter checkout failed.' }
@@ -134,18 +109,59 @@ jobs:
           Join-Path $sdk 'bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Set up NSIS
-        if: matrix.platform == 'windows'
         shell: pwsh
         run: choco install nsis --yes --no-progress
 
+      - name: Build Windows x64
+        shell: pwsh
+        run: ./scripts/windows/build.ps1 -PreparedRulesDir (Join-Path $env:RUNNER_TEMP 'prepared-rules')
+
+      - name: Package Windows x64
+        shell: pwsh
+        run: ./scripts/windows/package.ps1
+
+      - name: Verify Windows packages
+        shell: pwsh
+        run: ./scripts/windows/verify.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: windows-${{ github.run_attempt }}
+          path: |
+            dist/NekoProxy-*-windows-x64.zip
+            dist/NekoProxy-*-windows-x64.zip.sha256
+            dist/NekoProxy-*-windows-x64-setup.exe
+            dist/NekoProxy-*-windows-x64-setup.exe.sha256
+            dist/rules-manifest.json
+          if-no-files-found: error
+          compression-level: 0
+
+  build-android:
+    if: *release-event
+    needs: prepare-release
+    name: Build Android
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env: *build-env
+    outputs: *build-outputs
+    steps:
+      - *checkout-build-source
+
+      - *download-prepared-rules
+
+      - *setup-go
+
+      - name: Set up Flutter
+        shell: pwsh
+        run: *setup-windows-flutter
+
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        if: matrix.platform == 'android' && (env.NEKO_RELEASE_BUILD == 'true' || steps.gradle-cache.outputs.cache-hit != 'true')
         with:
           distribution: temurin
           java-version: '25'
 
       - name: Set up Android build tools
-        if: matrix.platform == 'android' && (env.NEKO_RELEASE_BUILD == 'true' || steps.gradle-cache.outputs.cache-hit != 'true')
         shell: pwsh
         run: |
           flutter config --jdk-dir="$env:JAVA_HOME"
@@ -154,31 +170,9 @@ jobs:
           & $sdkManager 'platforms;android-37.0' 'build-tools;37.0.0' 'ndk;30.0.16248370'
           if ($LASTEXITCODE -ne 0) { throw 'Android SDK setup failed.' }
 
-      - name: Warm Android Gradle dependencies
-        if: matrix.platform == 'android' && env.NEKO_RELEASE_BUILD != 'true' && steps.gradle-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        env: &rule-metadata-env
-          NEKO_RULES_GITHUB_TOKEN: ${{ github.token }}
-        run: ./scripts/build-android.ps1
-
-      - name: Save Android Gradle dependencies
-        if: matrix.platform == 'android' && env.NEKO_RELEASE_BUILD != 'true' && steps.gradle-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: *gradle-dependency-paths
-          key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
-
-      - name: Package Windows
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        env: *rule-metadata-env
-        run: ./scripts/package-windows.ps1
-
-      - name: Package and verify signed Android APK
-        if: matrix.platform == 'android' && env.NEKO_RELEASE_BUILD == 'true'
+      - name: Build, package, and verify signed Android APK
         shell: pwsh
         env:
-          NEKO_RULES_GITHUB_TOKEN: ${{ github.token }}
           NEKO_ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           NEKO_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           NEKO_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -194,81 +188,99 @@ jobs:
           try {
             [IO.File]::WriteAllBytes($env:NEKO_ANDROID_KEYSTORE, [Convert]::FromBase64String($env:NEKO_ANDROID_KEYSTORE_BASE64))
             Remove-Item Env:NEKO_ANDROID_KEYSTORE_BASE64
-            ./scripts/package-android.ps1
+            $phase = [Diagnostics.Stopwatch]::StartNew()
+            ./scripts/android/build.ps1 -PreparedRulesDir (Join-Path $env:RUNNER_TEMP 'prepared-rules')
+            Write-Host ('Android build took {0:N1}s' -f $phase.Elapsed.TotalSeconds)
+            $phase.Restart()
+            ./scripts/android/package.ps1
+            Write-Host ('Android packaging took {0:N1}s' -f $phase.Elapsed.TotalSeconds)
+            $phase.Restart()
 
             $apks = @(Get-ChildItem -Path 'dist/*-android-arm64.apk' -File)
             if ($apks.Count -ne 1) { throw 'Expected exactly one Android APK.' }
             $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/37.0.0/apksigner.bat'
-            ./scripts/verify-android-signature.ps1 -Apk $apks[0].FullName `
+            ./scripts/android/verify.ps1 -Apk $apks[0].FullName -CheckPackageChecksum `
               -Keystore $env:NEKO_ANDROID_KEYSTORE -Alias $env:NEKO_ANDROID_KEY_ALIAS `
               -Apksigner $apksigner -Keytool (Join-Path $env:JAVA_HOME 'bin/keytool.exe')
+            Write-Host ('Android verification took {0:N1}s' -f $phase.Elapsed.TotalSeconds)
           } finally {
             foreach ($path in $env:NEKO_ANDROID_KEYSTORE) {
               if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
             }
           }
 
-      - name: Set up Flutter and Linux build tools
-        if: matrix.platform == 'linux'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: android-${{ github.run_attempt }}
+          path: |
+            dist/NekoProxy-*-android-arm64.apk
+            dist/NekoProxy-*-android-arm64.apk.sha256
+            dist/rules-manifest.json
+          if-no-files-found: error
+          compression-level: 0
+
+  build-linux:
+    if: *release-event
+    needs: prepare-release
+    name: Build Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *build-env
+    outputs: *build-outputs
+    steps:
+      - *checkout-build-source
+
+      - *download-prepared-rules
+
+      - *setup-go
+
+      - name: Install missing Linux build dependencies
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libstdc++-12-dev
+          missing=()
+          for package in clang cmake ninja-build pkg-config libgtk-3-dev libsecret-1-dev libstdc++-12-dev; do
+            if [[ "$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null)" != 'install ok installed' ]]; then
+              missing+=("$package")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Set up Flutter
+        shell: bash
+        run: |
           git clone --quiet --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
 
-      - name: Package Linux x64
-        if: matrix.platform == 'linux'
+      - name: Build Linux x64
         shell: pwsh
-        env: *rule-metadata-env
-        run: ./scripts/package-linux.ps1
+        run: ./scripts/linux/build.ps1 -PreparedRulesDir (Join-Path $env:RUNNER_TEMP 'prepared-rules')
+
+      - name: Package Linux x64
+        shell: pwsh
+        run: ./scripts/linux/package.ps1
 
       - name: Verify Linux package
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          artifact=(dist/NekoProxy-*-linux-x64.deb)
-          test "$(dpkg-deb --field "${artifact[0]}" Architecture)" = amd64
-          package_dir=$(mktemp -d)
-          dpkg-deb --extract "${artifact[0]}" "$package_dir"
-          ldd "$package_dir/usr/lib/nekoproxy/nekoproxy" > "$RUNNER_TEMP/nekoproxy-ldd.txt"
-          if grep -q 'not found' "$RUNNER_TEMP/nekoproxy-ldd.txt"; then
-            cat "$RUNNER_TEMP/nekoproxy-ldd.txt"
-            exit 1
-          fi
-          test -x "$package_dir/usr/lib/nekoproxy/nekoproxy-worker"
-          test -x "$package_dir/usr/lib/nekoproxy/nekoproxy-tun-worker"
-          sudo dpkg -i "${artifact[0]}"
-          if [[ ! -c /dev/net/tun ]]; then sudo modprobe tun; fi
-          sudo bash scripts/linux/test-runtime.sh
-          dart format --output=none --set-exit-if-changed lib/services/linux_system_proxy.dart test/linux_system_proxy_test.dart
-          flutter test --no-pub test/linux_system_proxy_test.dart test/config_compiler_test.dart
-
-      - name: Record bundled upstream versions
-        if: env.NEKO_RELEASE_BUILD == 'true' && matrix.platform != 'linux'
         shell: pwsh
-        run: Copy-Item -LiteralPath assets/rules/manifest.json -Destination dist/rules-manifest.json
+        run: ./scripts/linux/verify.ps1 -InstallAndTest
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.NEKO_RELEASE_BUILD == 'true'
+        id: upload
         with:
-          name: ${{ matrix.platform }}
+          name: linux-${{ github.run_attempt }}
           path: |
-            dist/NekoProxy-*.apk
-            dist/NekoProxy-*.zip
-            dist/NekoProxy-*-setup.exe
             dist/NekoProxy-*-linux-x64.deb
-            dist/NekoProxy-*.sha256
+            dist/NekoProxy-*-linux-x64.deb.sha256
             dist/rules-manifest.json
           if-no-files-found: error
           compression-level: 0
 
   publish:
-    if: >-
-      !github.event.deleted &&
-      ((github.event_name == 'push' && github.ref_type == 'tag') ||
-       (github.event_name == 'workflow_dispatch' && inputs.release_tag != ''))
-    needs: build
+    if: *release-event
+    needs: [prepare-release, build-windows, build-android, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -278,30 +290,33 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag != '') &&
-            format('refs/tags/{0}', inputs.release_tag) || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           # Use the job token for lease-protected deletion of old remote refs.
           persist-credentials: true
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ github.workflow_sha }}
-          path: .workflow-source
-          persist-credentials: false
+          artifact-ids: ${{ needs.build-windows.outputs.artifact-id || 'missing' }}
+          path: release/windows
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: release
+          artifact-ids: ${{ needs.build-android.outputs.artifact-id || 'missing' }}
+          path: release/android
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build-linux.outputs.artifact-id || 'missing' }}
+          path: release/linux
 
       - name: Publish Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_tag) || github.ref_name }}
-          RELEASE_SCRIPT: ${{ github.event_name == 'workflow_dispatch' && '.workflow-source/scripts/publish-release.py' || 'scripts/publish-release.py' }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RULES_MANIFEST_SHA256: ${{ needs.prepare-release.outputs.rules-manifest-sha256 }}
         run: |
           export RELEASE_EVENT_SHA="$(git rev-parse HEAD)"
           shopt -s nullglob
@@ -320,15 +335,17 @@ jobs:
             assets+=("$file" "$file.sha256")
           done
 
+          for platform in windows android linux; do
+            printf '%s  %s\n' "$RULES_MANIFEST_SHA256" "release/$platform/rules-manifest.json" | sha256sum --strict --check
+          done
+
+          manifest=release/windows/rules-manifest.json
+          sing_box=$(jq -er '.singBox | select(type == "string" and length > 0)' "$manifest")
+          geosite=$(jq -er '.releases.geosite.tag | select(type == "string" and length > 0)' "$manifest")
+          geoip=$(jq -er '.releases.geoip.tag | select(type == "string" and length > 0)' "$manifest")
           {
             printf '## 上游版本\n\n'
-            for platform in windows android linux; do
-              manifest="release/$platform/rules-manifest.json"
-              sing_box=$(jq -er '.singBox | select(type == "string" and length > 0)' "$manifest")
-              geosite=$(jq -er '.releases.geosite.tag | select(type == "string" and length > 0)' "$manifest")
-              geoip=$(jq -er '.releases.geoip.tag | select(type == "string" and length > 0)' "$manifest")
-              printf -- '- %s: sing-box `%s`, GeoSite `%s`, GeoIP `%s`\n' "$platform" "$sing_box" "$geosite" "$geoip"
-            done
+            printf -- '- sing-box: `%s`\n- GeoSite: `%s`\n- GeoIP: `%s`\n' "$sing_box" "$geosite" "$geoip"
           } > release-notes.md
 
-          python3 "$RELEASE_SCRIPT" release-notes.md "${assets[@]}"
+          python3 scripts/publish-release.py release-notes.md "${assets[@]}"

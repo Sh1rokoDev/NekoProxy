@@ -1,11 +1,14 @@
 param(
-    [string]$Flutter = ""
+    [string]$Flutter = "",
+    [ValidateNotNullOrEmpty()][string]$PreparedRulesDir
 )
 
 $ErrorActionPreference = "Stop"
-$root = Split-Path -Parent $PSScriptRoot
-. (Join-Path $PSScriptRoot "version.ps1")
-. (Join-Path $PSScriptRoot "upstream.ps1")
+$scripts = Split-Path -Parent $PSScriptRoot
+$root = Split-Path -Parent $scripts
+$syncRules = Join-Path $scripts 'sync-rules.ps1'
+. (Join-Path $scripts "version.ps1")
+. (Join-Path $scripts "upstream.ps1")
 $version = Get-NekoVersionInfo -Root $root
 
 function Resolve-Tool([string]$Name) {
@@ -79,9 +82,15 @@ $env:PATH = "$jdk\bin;$env:PATH"
 $libs = Join-Path $root "android\app\libs"
 New-Item -ItemType Directory -Force -Path $libs | Out-Null
 
-Invoke-WithLatestNekoRuntime -Root $root -Build {
+$coreVersion = if ($PreparedRulesDir) {
+    & $syncRules -PreparedRulesDir $PreparedRulesDir
+}
+
+Invoke-WithLatestNekoRuntime -Root $root -CoreVersion $coreVersion -Build {
     param($SourceDir, $CoreVersion)
-    & (Join-Path $PSScriptRoot "sync-rules.ps1") -RuntimeDir $SourceDir -CoreVersion $CoreVersion -RequireLatest
+    if (-not $PreparedRulesDir) {
+        & $syncRules -RuntimeDir $SourceDir -CoreVersion $CoreVersion -RequireLatest
+    }
     Push-Location $SourceDir
     $previousPath = $env:PATH
     try {

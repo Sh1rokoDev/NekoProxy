@@ -4,10 +4,16 @@ param(
     [Parameter(Mandatory)][string]$Alias,
     [Parameter(Mandatory)][string]$Apksigner,
     [Parameter(Mandatory)][string]$Keytool,
-    [string]$ApksignerOutput
+    [string]$ApksignerOutput,
+    [switch]$CheckPackageChecksum
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($CheckPackageChecksum) {
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'packaging.ps1')
+    Assert-NekoPackageChecksum -Artifact $Apk -Binary
+}
 
 function Get-CertificateFingerprint {
     param([Parameter(Mandatory)][string]$Path)

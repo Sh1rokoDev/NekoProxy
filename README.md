@@ -69,15 +69,23 @@ pwsh ./scripts/go-runtime.ps1 test -tags with_gvisor,with_quic,with_wireguard,wi
 
 ### 平台打包
 
-| 目标平台 | 依赖 | 打包命令 |
+| 目标平台 | 依赖 | 平台脚本目录 |
 | :--- | :--- | :--- |
-| **Windows x64** | 在 Windows 构建。需要 Visual Studio（使用 C++ 的桌面开发工作负载）、Windows SDK、NSIS 3.x，并启用开发者模式 | `pwsh ./scripts/package-windows.ps1` |
-| **Android ARM64** | 在 Windows 构建并启用开发者模式。需要 JDK 21+（CI 使用 JDK 25）、Android SDK Platform 37.0、Build Tools `37.0.0`、NDK `30.0.16248370` | `pwsh ./scripts/package-android.ps1` |
-| **Linux x64** | 在 x86_64 Linux 构建，CI 使用 Ubuntu 24.04 LTS。需要 Clang、CMake、Ninja、pkg-config、`libgtk-3-dev`、`libsecret-1-dev`、`libstdc++-12-dev` 和 `dpkg-deb` | `pwsh ./scripts/package-linux.ps1` |
+| **Windows x64** | 在 Windows 构建。需要 Visual Studio（使用 C++ 的桌面开发工作负载）、Windows SDK、NSIS 3.x，并启用开发者模式 | `scripts/windows/` |
+| **Android ARM64** | 在 Windows 构建并启用开发者模式。需要 JDK 21+（CI 使用 JDK 25）、Android SDK Platform 37.0、Build Tools `37.0.0`、NDK `30.0.16248370` | `scripts/android/` |
+| **Linux x64** | 在 x86_64 Linux 构建，CI 使用 Ubuntu 24.04 LTS。需要 Clang、CMake、Ninja、pkg-config、`libgtk-3-dev`、`libsecret-1-dev`、`libstdc++-12-dev` 和 `dpkg-deb` | `scripts/linux/` |
 
-- 开发入口 `scripts/go-runtime.ps1` 与打包脚本都在运行时解析最新稳定版的 sing-box 官方 Go 模块。开发入口接收 Go 命令及参数，以 `runtime/` 为工作目录。仓库的 `runtime/go.mod` 为 IDE 和直接运行 Go 命令提供可复现的依赖基线。
-- 打包时同步最新 GeoSite 与 GeoIP。Android 构建会从同一套 Go 依赖编译 `gomobile` 和 `gobind`。
-- 打包产物及 SHA-256 校验文件默认输出至 `dist/`。正式发布应从已提交的干净工作区构建。本地 Android Release 构建默认使用调试签名，正式 APK 由发布工作流签名。[GitHub Actions 发布工作流](.github/workflows/release.yml)
+在同一份源码上先运行目标平台的 `build.ps1`，再运行 `package.ps1`。以 Windows 为例：
+
+```powershell
+pwsh ./scripts/windows/build.ps1
+pwsh ./scripts/windows/package.ps1
+pwsh ./scripts/windows/verify.ps1
+```
+
+- 开发入口 `scripts/go-runtime.ps1` 与本地构建入口都解析最新稳定版的 sing-box 官方 Go 模块。开发入口接收 Go 命令及参数，以 `runtime/` 为工作目录。仓库的 `runtime/go.mod` 为 IDE 和直接运行 Go 命令提供可复现的依赖基线。
+- 本地构建会同步最新 GeoSite 与 GeoIP。正式发布从已提交的干净工作区构建。发布工作流先生成一份经过校验的规则集，三个平台共用这份规则和对应的 sing-box 版本。Android 构建会从同一套 Go 依赖编译 `gomobile` 和 `gobind`。
+- 打包产物、SHA-256 文件和规则清单默认输出至 `dist/`，打包脚本接受 `-OutputDir`。Windows 和 Linux 的验证脚本也接受同一参数。Linux 可在可丢弃的测试环境用 `-InstallAndTest` 执行安装与运行测试。本地 Android Release 默认使用调试签名，发布工作流使用正式证书签名并验签。[GitHub Actions 发布工作流](.github/workflows/release.yml)
 
 ## 问题反馈
 

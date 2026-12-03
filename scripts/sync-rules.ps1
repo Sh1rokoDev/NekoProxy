@@ -2,6 +2,7 @@ param(
     [string]$OutputDir = "",
     [string]$RuntimeDir = "",
     [string]$CoreVersion = "",
+    [ValidateNotNullOrEmpty()][string]$PreparedRulesDir,
     [switch]$RequireLatest,
     [switch]$Force
 )
@@ -9,6 +10,63 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'upstream.ps1')
+if ([string]::IsNullOrWhiteSpace($OutputDir)) {
+    $OutputDir = Join-Path $root 'assets/rules'
+}
+$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
+$manifestPath = Join-Path $OutputDir 'manifest.json'
+$ruleNamePattern = '\Ageo(?:site|ip)-[a-z0-9_!.@-]+\.srs\z'
+
+if ($PreparedRulesDir) {
+    $sourceDir = (Get-Item -LiteralPath $PreparedRulesDir).FullName
+    $sourceManifest = Join-Path $sourceDir 'manifest.json'
+    $manifest = Get-Content -LiteralPath $sourceManifest -Raw | ConvertFrom-Json -AsHashtable
+    if ($manifest -isnot [System.Collections.IDictionary] -or $manifest.schema -cne 2 -or
+        $manifest.singBox -isnot [string] -or $manifest.singBox -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+\z' -or
+        $manifest.files -isnot [System.Collections.IDictionary] -or $manifest.files.Count -le 3) {
+        throw 'Invalid prepared rules manifest.'
+    }
+    if ($CoreVersion -and $CoreVersion -cne $manifest.singBox) {
+        throw "Prepared rules require sing-box $($manifest.singBox), but $CoreVersion was requested."
+    }
+
+    foreach ($kind in 'geosite', 'geoip') {
+        $release = $manifest.releases.$kind
+        $size = 0L
+        if ($release.tag -isnot [string] -or $release.tag -cnotmatch '\A[A-Za-z0-9._-]+\z' -or $release.tag -in '.', '..' -or
+            $release.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+            -not [long]::TryParse([string]$release.size, [ref]$size) -or $size -lt 1 -or $size -gt 64MB -or
+            -not ($manifest.files.Keys -clike "$kind-*.srs")) {
+            throw "Invalid prepared rules metadata for $kind."
+        }
+    }
+
+    foreach ($name in $manifest.files.Keys) {
+        if ($name -cnotmatch $ruleNamePattern) { throw "Invalid prepared rule file name: $name" }
+        $path = Join-Path $sourceDir $name
+        $file = Get-Item -LiteralPath $path
+        $expected = $manifest.files[$name]
+        if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $file.Length -ne $expected.size -or
+            (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected.sha256) {
+            throw "Invalid prepared rule file size or SHA-256: $name"
+        }
+    }
+
+    if ($sourceDir -cne $OutputDir) {
+        New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+        foreach ($name in $manifest.files.Keys) {
+            Copy-Item -LiteralPath (Join-Path $sourceDir $name) -Destination (Join-Path $OutputDir $name) -Force
+        }
+        Get-ChildItem -LiteralPath $OutputDir -Filter '*.srs' -File | Where-Object {
+            $_.Name -cmatch $ruleNamePattern -and -not $manifest.files.Contains($_.Name)
+        } | Remove-Item -Force
+        Copy-Item -LiteralPath $sourceManifest -Destination $manifestPath -Force
+    }
+    Write-Host "Using $($manifest.files.Count) prepared rule sets for sing-box $($manifest.singBox)."
+    return $manifest.singBox
+}
+
 if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
     $syncScript = $PSCommandPath
     Invoke-WithLatestNekoRuntime -Root $root -Build {
@@ -18,11 +76,6 @@ if ([string]::IsNullOrWhiteSpace($RuntimeDir)) {
     }
     return
 }
-if ([string]::IsNullOrWhiteSpace($OutputDir)) {
-    $OutputDir = Join-Path $root "assets/rules"
-}
-$OutputDir = [IO.Path]::GetFullPath($OutputDir)
-$manifestPath = Join-Path $OutputDir "manifest.json"
 $sources = @{
     geosite = @{ Repo = "domain-list-community"; Asset = "dlc.dat" }
     geoip = @{ Repo = "geoip"; Asset = "geoip.dat" }

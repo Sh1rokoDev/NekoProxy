@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = Path(__file__).with_name("verify-android-signature.ps1")
+SCRIPT = Path(__file__).parent / "android" / "verify.ps1"
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
 APKSIGNER_OUTPUTS = {
     "v2": "V2 Signer: certificate SHA-256 digest: ",

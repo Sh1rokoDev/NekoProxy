@@ -8,16 +8,16 @@ CRCCheck on
 
 !define APP_NAME "NekoProxy"
 !ifndef FILE_VERSION
-  !error "FILE_VERSION is required. Use scripts/package-windows.ps1."
+  !error "FILE_VERSION is required. Use scripts/windows/package.ps1."
 !endif
 !ifndef DISPLAY_VERSION
-  !error "DISPLAY_VERSION is required. Use scripts/package-windows.ps1."
+  !error "DISPLAY_VERSION is required. Use scripts/windows/package.ps1."
 !endif
 !ifndef PAYLOAD_DIR
-  !error "PAYLOAD_DIR is required. Use scripts/package-windows.ps1."
+  !error "PAYLOAD_DIR is required. Use scripts/windows/package.ps1."
 !endif
 !define APP_EXE "nekoproxy.exe"
-!define ROOT "${__FILEDIR__}\.."
+!define ROOT "${__FILEDIR__}\..\.."
 !ifndef OUTPUT_DIR
   !define OUTPUT_DIR "${ROOT}\dist"
 !endif
